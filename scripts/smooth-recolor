@@ -1,0 +1,2534 @@
+#!/usr/bin/env python3
+"""smooth-recolor: change the accent color across every Smooth setup component.
+
+System Settings > Colors only updates kdeglobals. The Smooth setup also bakes
+its accent into Kvantum SVGs, the WhiteSur-dark Plasma style, Panel Colorizer
+presets, the local.smooth clock/media QML, GTK 3/4 CSS (plus the GNOME accent
+setting used by libadwaita apps), Alacritty, Zed, the MacTahoe-dark folder and
+app icon accents, and the monogram avatar. This script updates every accent
+token together with no background daemon and no runtime overhead.
+
+Foreground accent tokens (icons, focus rings, links, active text) are kept
+separate from solid fill tokens (active selections, primary buttons). Every
+preset and custom accent enforces >= 4.5:1 WCAG 2.1 contrast on filled buttons
+and selected rows by darkening the fill for #FFFFFF text or switching fill text
+to #141414 on bright hues (e.g. orange, green).
+
+Neutral charcoal surfaces, neutral hover/unfocused states, semantic
+warning/error colors, and the wallpaper image are intentionally left alone.
+
+Examples:
+  smooth-recolor --list-presets
+  smooth-recolor --preset blue --dry-run
+  smooth-recolor --preset graphite --dry-run
+  smooth-recolor --preset orange
+  smooth-recolor --accent "#6d7cff"
+  smooth-recolor --from-kde
+  smooth-recolor --preset blue
+  smooth-recolor --verify
+"""
+
+from __future__ import annotations
+
+import argparse
+import colorsys
+import gzip
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import time
+from collections import Counter, OrderedDict
+from functools import lru_cache
+from pathlib import Path
+
+HOME = Path.home()
+BASE_ACCENT = "#0091ff"
+SCHEME_NAME = "WhiteSurDark"
+
+WHITE_TEXT = "#ffffff"
+DARK_TEXT = "#141414"
+MIN_CONTRAST = 4.5
+GRAPHITE_HEX = "#737373"
+GRAPHITE_HIGHLIGHT = "#a6a6a6"
+
+SCHEME_PATH = HOME / ".local/share/color-schemes/WhiteSurDark.colors"
+THEME_DIR = HOME / ".local/share/plasma/desktoptheme/WhiteSur-dark"
+THEME_COLORS = THEME_DIR / "colors"
+KVANTUM_DIR = HOME / ".config/Kvantum"
+GTK_FILES = [
+    HOME / ".config/gtk-3.0/gtk.css",
+    HOME / ".config/gtk-3.0/colors.css",
+    HOME / ".config/gtk-4.0/gtk.css",
+    HOME / ".config/gtk-4.0/colors.css",
+]
+QML_FILES = [
+    HOME / ".local/share/plasma/plasmoids/local.smooth.clock/contents/ui/main.qml",
+    HOME / ".local/share/plasma/plasmoids/local.smooth.media/contents/ui/main.qml",
+]
+ALACRITTY_FILE = HOME / ".config/alacritty/alacritty.toml"
+ZED_THEME_FILE = HOME / ".config/zed/themes/smooth-smoked-glass.json"
+PANEL_FILE = HOME / ".config/plasma-org.kde.plasma.desktop-appletsrc"
+KDEGLOBALS_FILE = HOME / ".config/kdeglobals"
+ICON_THEME_DIR = HOME / ".local/share/icons/MacTahoe-dark"
+STATE_DIR = HOME / ".config/smooth-theme"
+STATE_FILE = STATE_DIR / "state.json"
+GRAPHITE_SLOTS_FILE = STATE_DIR / "graphite-slots.json"
+INITIALS_FILE = STATE_DIR / "initials"
+
+# Apple HIG dark mode foreground accents + neutral graphite. No legacy aliases.
+PRESETS = OrderedDict([
+    ("blue", "#0091ff"),     # baseline
+    ("graphite", "#737373"), # neutral gray (highlight #a6a6a6)
+    ("indigo", "#6d7cff"),
+    ("orange", "#ff9230"),
+    ("green", "#30d158"),
+    ("rose", "#ff375f"),
+])
+
+# Foreground accent and derived gradient tokens (blue #0091ff baseline), plus
+# separate solid-fill tokens (sel_bg / sel_alt) with >= 4.5:1 contrast.
+TOKENS = OrderedDict([
+    ("accent", "#0091ff"),
+    ("active", "#33a7ff"),
+    ("link", "#2ea4ff"),
+    ("light", "#70c1ff"),
+    ("light_strong", "#5cb8ff"),
+    ("bright", "#47afff"),
+    ("mid1", "#42adff"),
+    ("mid2", "#3baaff"),
+    ("mid_alt", "#259eff"),
+    ("mid3", "#0084ea"),
+    ("gradient_end", "#006abc"),
+    ("kv_mid", "#0080e0"),
+    ("kv_accent", "#1d96f2"),
+    ("kv_deep", "#005fa8"),
+    ("kv_extra2", "#0082e6"),
+    ("kv_extra3", "#0076cf"),
+    ("kv_extra4", "#0c8bec"),
+    ("button_mid", "#0086ed"),
+    ("button_hi", "#31a6ff"),
+    ("line_hi", "#3ea9ff"),
+    ("slider", "#36a6ff"),
+    ("check_hi", "#2ba3ff"),
+    ("visited", "#7abeff"),
+    ("sel_bg", "#0078d4"),
+    ("sel_alt", "#0064b3"),
+    ("button_link", "#4dabff"),
+    ("icon_back_top", "#7cc1ea"),
+    ("icon_back_bot", "#56a1d3"),
+    ("icon_front_top", "#88ccf2"),
+    ("icon_front_bot", "#67b1de"),
+])
+
+# Pure neutral gray palette for graphite (R = G = B for every token).
+GRAPHITE_PALETTE = OrderedDict([
+    ("accent", "#737373"),
+    ("active", "#a6a6a6"),
+    ("link", "#a6a6a6"),
+    ("light", "#c4c4c4"),
+    ("light_strong", "#b5b5b5"),
+    ("bright", "#ababab"),
+    ("mid1", "#a6a6a6"),
+    ("mid2", "#a0a0a0"),
+    ("mid_alt", "#949494"),
+    ("mid3", "#7a7a7a"),
+    ("gradient_end", "#5e5e5e"),
+    ("kv_mid", "#707070"),
+    ("kv_accent", "#808080"),
+    ("kv_deep", "#525252"),
+    ("kv_extra2", "#757575"),
+    ("kv_extra3", "#666666"),
+    ("kv_extra4", "#7d7d7d"),
+    ("button_mid", "#787878"),
+    ("button_hi", "#999999"),
+    ("line_hi", "#a3a3a3"),
+    ("slider", "#9c9c9c"),
+    ("check_hi", "#969696"),
+    ("visited", "#b8b8b8"),
+    ("sel_bg", "#737373"),
+    ("sel_alt", "#616161"),
+    ("button_link", "#a6a6a6"),
+    ("icon_back_top", "#919191"),
+    ("icon_back_bot", "#696969"),
+    ("icon_front_top", "#a8a8a8"),
+    ("icon_front_bot", "#7b7b7b"),
+])
+
+# Accent-bearing SVG tokens inside MacTahoe-dark (only these files are touched).
+ICON_PLACE_FILES = [
+    "blue-folder-open.svg", "folder-bookmark.svg", "folder-cloud.svg", "folder-code.svg",
+    "folder-database.svg", "folder-design.svg", "folder-development.svg", "folder-docker.svg",
+    "folder-documents.svg", "folder-download.svg", "folder-drawing.svg", "folder-extension.svg",
+    "folder-flatpak.svg", "folder-games.svg", "folder-gdrive.svg", "folder-git.svg",
+    "folder-godot.svg", "folder-html.svg", "folder-images.svg", "folder-language.svg",
+    "folder-library.svg", "folder-locked.svg", "folder-log.svg", "folder-mac.svg",
+    "folder-mail.svg", "folder-music.svg", "folder-notes.svg", "folder-open.svg",
+    "folder-paint.svg", "folder-presentation.svg", "folder-print.svg", "folder-public.svg",
+    "folder-root.svg", "folder-script.svg", "folder-sign.svg", "folder-snap.svg",
+    "folder-table.svg", "folder-tar.svg", "folder-temp.svg", "folder-templates.svg",
+    "folder-unlocked.svg", "folder-videos.svg", "folder-windows.svg", "folder.svg",
+    "user-desktop.svg", "user-home.svg",
+]
+ICON_APP_FILES = [
+    "EpicGamesLauncher.svg", "accessories-screenshot.svg", "alacritty.svg", "ark.svg",
+    "dev.radar.desktop.svg", "file-manager.svg", "helium-browser.svg", "input-gaming.svg",
+    "klassy-settings.svg", "kvantum.svg", "menu-editor.svg", "neovim.svg",
+    "preferences-desktop-emoticons.svg", "preferences-system-users.svg",
+    "preferences-system.svg", "qv4l2.svg", "qvidcap.svg", "t3code-nightly.svg",
+    "vkcube.svg", "wine.svg", "zed.svg", "zen-browser.svg",
+]
+ICON_PLACES_DIR = ICON_THEME_DIR / "places/scalable"
+ICON_APPS_DIR = ICON_THEME_DIR / "apps/scalable"
+
+# GNOME/libadwaita accent enum values (org.gnome.desktop.interface accent-color).
+GNOME_PRESET_ACCENTS = {
+    "blue": "blue",
+    "graphite": "slate",
+    "indigo": "purple",
+    "orange": "orange",
+    "green": "green",
+    "rose": "red",
+}
+GNOME_HUE_ANCHORS = [
+    ("blue", 213.0), ("teal", 187.0), ("green", 130.0), ("yellow", 43.0),
+    ("orange", 25.0), ("red", 357.0), ("pink", 305.0), ("purple", 270.0),
+]
+
+HEX_RE = re.compile(r"#[0-9a-fA-F]{8}\b|#[0-9a-fA-F]{6}\b")
+HEX6_ONLY_RE = re.compile(r"#[0-9a-fA-F]{6}\b")
+ALAC_RE = re.compile(r"0x([0-9a-fA-F]{6})\b")
+RGB_RE = re.compile(r"(?<![\d.])(\d{1,3}),(\d{1,3}),(\d{1,3})(?![\d.])")
+
+SCHEME_TRIPLET_TOKENS = (
+    "accent", "active", "link", "visited", "sel_bg", "sel_alt",
+)
+
+
+# ---------------------------------------------------------------------------
+# Color math & WCAG 2.1 contrast
+# ---------------------------------------------------------------------------
+
+def hex_to_rgb(h: str) -> tuple[int, int, int]:
+    h = h.lstrip("#")
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def rgb_to_hex(rgb) -> str:
+    r, g, b = (max(0, min(255, round(c))) for c in rgb)
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def rgb_to_triplet(rgb) -> tuple[int, int, int]:
+    return tuple(max(0, min(255, round(c))) for c in rgb)
+
+
+def rgb_string(rgb: tuple[int, int, int]) -> str:
+    return f"{rgb[0]},{rgb[1]},{rgb[2]}"
+
+
+def rgb_to_hls(rgb) -> tuple[float, float, float]:
+    r, g, b = (c / 255.0 for c in rgb)
+    return colorsys.rgb_to_hls(r, g, b)
+
+
+def hls_to_rgb255(h: float, l: float, s: float) -> tuple[int, int, int]:
+    r, g, b = colorsys.hls_to_rgb(h % 1.0, l, s)
+    return rgb_to_triplet((r * 255.0, g * 255.0, b * 255.0))
+
+
+def normalize_hex(value: str) -> str:
+    value = value.strip().lower()
+    if re.fullmatch(r"#?[0-9a-f]{6}", value):
+        return "#" + value.lstrip("#")
+    raise ValueError(f"invalid color: {value!r} (expected #rrggbb)")
+
+
+def is_neutral(hex_color: str) -> bool:
+    r, g, b = hex_to_rgb(hex_color)
+    return r == g == b
+
+
+def is_graphite(accent: str) -> bool:
+    return normalize_hex(accent) == GRAPHITE_HEX
+
+
+def relative_luminance(hex_color: str) -> float:
+    def lin(c: int) -> float:
+        v = c / 255.0
+        return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+
+    r, g, b = hex_to_rgb(hex_color)
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+
+
+def contrast_ratio(c1: str, c2: str) -> float:
+    l1 = relative_luminance(c1)
+    l2 = relative_luminance(c2)
+    return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+
+
+def derive_solid_fill(accent: str) -> tuple[str, str, str]:
+    """Return (sel_bg, sel_alt, sel_fg) with >= 4.5:1 contrast for both fills."""
+    accent = normalize_hex(accent)
+    if accent == GRAPHITE_HEX:
+        return "#737373", "#616161", WHITE_TEXT
+    c_white = contrast_ratio(WHITE_TEXT, accent)
+    c_dark = contrast_ratio(DARK_TEXT, accent)
+    h, l, s = rgb_to_hls(hex_to_rgb(accent))
+    if c_white >= MIN_CONTRAST:
+        sel_bg, sel_fg = accent, WHITE_TEXT
+    elif c_dark >= 7.0:
+        # Keep bright hues (e.g. orange, green) vivid and switch text to #141414.
+        sel_bg, sel_fg = accent, DARK_TEXT
+    else:
+        # Darken fill lightness until white text meets >= 4.5:1.
+        sel_bg, sel_fg = accent, WHITE_TEXT
+        cur_l = l
+        while cur_l > 0.05:
+            cand = rgb_to_hex(hls_to_rgb255(h, cur_l, s))
+            if contrast_ratio(WHITE_TEXT, cand) >= MIN_CONTRAST:
+                sel_bg = cand
+                break
+            cur_l -= 0.004
+        else:
+            sel_bg, sel_fg = accent, DARK_TEXT
+
+    _, fl, _ = rgb_to_hls(hex_to_rgb(sel_bg))
+    if sel_fg == WHITE_TEXT:
+        sel_alt = rgb_to_hex(hls_to_rgb255(h, max(0.05, fl - 0.045), s))
+    else:
+        sel_alt = rgb_to_hex(hls_to_rgb255(h, min(0.88, fl + 0.06), s))
+    return sel_bg, sel_alt, sel_fg
+
+
+def derive_pressed_fill(accent: str) -> str:
+    """Derive a contrast-safe pressed primary button fill from sel_bg (>= 4.5:1)."""
+    accent = normalize_hex(accent)
+    if accent == GRAPHITE_HEX:
+        return "#525252"
+    sel_bg, _sel_alt, sel_fg = derive_solid_fill(accent)
+    h, fl, s = rgb_to_hls(hex_to_rgb(sel_bg))
+    if sel_fg == WHITE_TEXT:
+        return rgb_to_hex(hls_to_rgb255(h, max(0.05, fl - 0.075), s))
+    # Dark text on bright hues: step slightly darker while staying >= 4.5:1, else lighten.
+    cand = rgb_to_hex(hls_to_rgb255(h, max(0.05, fl - 0.06), s))
+    if contrast_ratio(sel_fg, cand) >= MIN_CONTRAST:
+        return cand
+    return rgb_to_hex(hls_to_rgb255(h, min(0.90, fl + 0.10), s))
+
+
+@lru_cache(maxsize=128)
+def derive_palette(accent: str) -> dict[str, str]:
+    accent = normalize_hex(accent)
+    if accent == BASE_ACCENT:
+        return dict(TOKENS)
+    if accent == GRAPHITE_HEX:
+        return dict(GRAPHITE_PALETTE)
+
+    sel_bg, sel_alt, _sel_fg = derive_solid_fill(accent)
+    ah, al, as_ = rgb_to_hls(hex_to_rgb(accent))
+    bh, bl, bs = rgb_to_hls(hex_to_rgb(BASE_ACCENT))
+    out: dict[str, str] = {}
+    for name, base_hex in TOKENS.items():
+        if name == "accent":
+            out[name] = accent
+        elif name == "sel_bg":
+            out[name] = sel_bg
+        elif name == "sel_alt":
+            out[name] = sel_alt
+        else:
+            th, tl, ts = rgb_to_hls(hex_to_rgb(base_hex))
+            dh = th - bh
+            if dh > 0.5:
+                dh -= 1.0
+            elif dh < -0.5:
+                dh += 1.0
+            ns = 0.0 if bs == 0 else min(1.0, max(0.0, as_ * (ts / bs)))
+            nl = min(1.0, max(0.0, al + (tl - bl)))
+            out[name] = rgb_to_hex(hls_to_rgb255(ah + dh, nl, ns))
+    # Foreground accent tokens are used as text on #2b2b2b cards and #333333
+    # buttons; lift lightness until they clear 4.5:1 on the darkest button surface.
+    for name in ("active", "link"):
+        ch, cl, cs = rgb_to_hls(hex_to_rgb(out[name]))
+        while contrast_ratio(out[name], "#333333") < MIN_CONTRAST and cl < 0.97:
+            cl = min(1.0, cl + 0.01)
+            out[name] = rgb_to_hex(hls_to_rgb255(ch, cl, cs))
+    return out
+
+
+def fill_text_for(accent: str) -> str:
+    _, _, sel_fg = derive_solid_fill(normalize_hex(accent))
+    return sel_fg
+
+
+def fill_contrast_info(accent: str) -> tuple[str, str, str, float, float]:
+    pal = derive_palette(accent)
+    sel_fg = fill_text_for(accent)
+    return (
+        pal["sel_bg"],
+        pal["sel_alt"],
+        sel_fg,
+        contrast_ratio(sel_fg, pal["sel_bg"]),
+        contrast_ratio(sel_fg, pal["sel_alt"]),
+    )
+
+
+def protected_non_accent_hexes() -> set[str]:
+    """Hex colors in managed SVG files that are not accent tokens of any known preset."""
+    known: set[str] = set()
+    for accent in accent_candidates(include_presets=True):
+        if is_graphite(accent):
+            continue
+        try:
+            known.update(h[1:] for h in derive_palette(accent).values())
+        except ValueError:
+            continue
+    protected: set[str] = set()
+    for path in svg_files(include_icons=True):
+        text, _ = read_text_file(path)
+        if not text:
+            continue
+        for m in HEX_RE.finditer(text):
+            h = m.group(0)[1:].lower()
+            parts = (h[:6], h[2:]) if len(h) == 8 else (h,)
+            for part in parts:
+                if part not in known:
+                    protected.add(part)
+    return protected
+
+
+def validate_accent(accent: str) -> str | None:
+    accent = normalize_hex(accent)
+    # Explicit bypass for neutral graphite covering BOTH saturation (>= 28%)
+    # and lightness (45-79%) checks, while still verifying >= 4.5:1 fill contrast.
+    if is_graphite(accent):
+        pal = derive_palette(accent)
+        non_neutral = [k for k, v in pal.items() if not is_neutral(v)]
+        if non_neutral:
+            return "graphite palette must contain only neutral grays; non-neutral: " + ", ".join(non_neutral)
+        sel_bg, sel_alt, sel_fg, c_bg, c_alt = fill_contrast_info(accent)
+        if c_bg < MIN_CONTRAST or c_alt < MIN_CONTRAST:
+            return f"graphite fill contrast below {MIN_CONTRAST}:1 ({c_bg:.2f} / {c_alt:.2f})"
+        return None
+
+    _, l, s = rgb_to_hls(hex_to_rgb(accent))
+    if s < 0.28:
+        return "accent is too gray; use a more saturated color (saturation >= 28%) or '--preset graphite'"
+    if l < 0.45:
+        return "accent is too dark; use a lighter shade (lightness 45-79%)"
+    if l > 0.79:
+        return "accent is too light; use a deeper shade (lightness 45-79%)"
+
+    sel_bg, sel_alt, sel_fg, c_bg, c_alt = fill_contrast_info(accent)
+    if c_bg < MIN_CONTRAST or c_alt < MIN_CONTRAST:
+        return f"derived solid fill ({sel_bg}/{sel_alt} with {sel_fg}) is below {MIN_CONTRAST}:1 contrast ({c_bg:.2f} / {c_alt:.2f})"
+    p_fill = derive_pressed_fill(accent)
+    if contrast_ratio(sel_fg, p_fill) < MIN_CONTRAST:
+        return f"derived pressed fill ({p_fill} with {sel_fg}) is below {MIN_CONTRAST}:1 contrast"
+    if contrast_ratio(accent, "#1e1e1e") < MIN_CONTRAST:
+        return f"foreground accent ({accent}) is below {MIN_CONTRAST}:1 on #1e1e1e ({contrast_ratio(accent, '#1e1e1e'):.2f}:1)"
+    pal = derive_palette(accent)
+    for tok in ("active", "link"):
+        for bg in ("#2b2b2b", "#333333"):
+            if contrast_ratio(pal[tok], bg) < MIN_CONTRAST:
+                return f"foreground {tok} ({pal[tok]}) is below {MIN_CONTRAST}:1 on {bg} ({contrast_ratio(pal[tok], bg):.2f}:1)"
+
+    if accent in PRESETS.values():
+        return None
+    neutral = [name for name, value in pal.items() if is_neutral(value)]
+    if neutral:
+        return "this accent makes the " + ", ".join(neutral) + " shade neutral gray/black/white; choose a slightly different shade"
+    protected = protected_non_accent_hexes()
+    clashes = [(name, value) for name, value in pal.items() if value[1:] in protected]
+    if clashes:
+        name, value = clashes[0]
+        return f"this accent's {name} shade ({value}) matches a non-accent color already used in the theme; choose a slightly different shade"
+    return None
+
+
+def resolve_color(value: str) -> tuple[str, str | None]:
+    key = value.strip().lower()
+    if key in PRESETS:
+        return PRESETS[key], key
+    accent = normalize_hex(value)
+    err = validate_accent(accent)
+    if err:
+        raise ValueError(err)
+    return accent, preset_name_for(accent)
+
+
+def preset_name_for(accent: str) -> str | None:
+    accent = normalize_hex(accent)
+    for name, value in PRESETS.items():
+        if value == accent:
+            return name
+    return None
+
+
+# ---------------------------------------------------------------------------
+# File I/O helpers
+# ---------------------------------------------------------------------------
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    tmp = path.with_name(f".{path.name}.smooth-tmp-{os.getpid()}")
+    with open(tmp, "wb") as f:
+        f.write(data)
+    try:
+        os.chmod(tmp, stat.S_IMODE(path.stat().st_mode))
+    except OSError:
+        pass
+    os.replace(tmp, path)
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def read_text_file(path: Path) -> tuple[str | None, bool]:
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None, False
+    is_gz = path.suffix == ".svgz" or data[:2] == b"\x1f\x8b"
+    if is_gz:
+        try:
+            data = gzip.decompress(data)
+        except OSError:
+            return None, True
+    try:
+        return data.decode("utf-8"), is_gz
+    except UnicodeDecodeError:
+        return None, is_gz
+
+
+def write_text_file(path: Path, text: str, is_gz: bool) -> None:
+    data = text.encode("utf-8")
+    if is_gz:
+        data = gzip.compress(data, mtime=0)
+    atomic_write_bytes(path, data)
+
+
+def read_state() -> dict:
+    try:
+        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def slots_needed(accent: str) -> bool:
+    """True when two palette tokens share one hex (accent == sel_bg).
+
+    Blue/indigo/rose/orange...: orange, green and graphite use the pure accent
+    as the solid-fill token, so a generic hex rewrite cannot tell an accent
+    slot from a selection slot. Record token positions instead so switching
+    away restores the exact tokens.
+    """
+    pal = derive_palette(accent)
+    return pal["accent"].lower() == pal["sel_bg"].lower()
+
+
+def read_slots() -> tuple[str | None, dict]:
+    """Return (source_accent, {rel_key: [[pos, token, expected_hex], ...]}).
+
+    Legacy files (plain {rel_key: [[pos, token], ...]}) are treated as graphite.
+    """
+    try:
+        data = json.loads(GRAPHITE_SLOTS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return None, {}
+    if not isinstance(data, dict):
+        return None, {}
+    if data.get("version") == 2 and isinstance(data.get("slots"), dict):
+        return data.get("accent"), data["slots"]
+    return GRAPHITE_HEX, data
+
+
+def write_slots(accent: str, slots: dict) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    payload = {"version": 2, "accent": normalize_hex(accent), "slots": slots}
+    atomic_write_text(GRAPHITE_SLOTS_FILE, json.dumps(payload, separators=(",", ":")) + "\n")
+
+
+# ---------------------------------------------------------------------------
+# Managed file lists
+# ---------------------------------------------------------------------------
+
+def theme_svg_files() -> list[Path]:
+    if not THEME_DIR.is_dir():
+        return []
+    return [
+        p for p in sorted(THEME_DIR.rglob("*"))
+        if p.is_file() and not p.is_symlink() and p.suffix in (".svg", ".svgz")
+    ]
+
+
+def kvantum_svg_files() -> list[Path]:
+    return [
+        p for p in (
+            KVANTUM_DIR / "WhiteSurDark/WhiteSurDark.svg",
+            KVANTUM_DIR / "WhiteSurDarkDolphin/WhiteSurDarkDolphin.svg",
+        ) if p.is_file()
+    ]
+
+
+def kvantum_config_files() -> list[Path]:
+    return [
+        p for p in (
+            KVANTUM_DIR / "WhiteSurDark/WhiteSurDark.kvconfig",
+            KVANTUM_DIR / "WhiteSurDarkDolphin/WhiteSurDarkDolphin.kvconfig",
+        ) if p.is_file()
+    ]
+
+
+def icon_files() -> list[Path]:
+    out: list[Path] = []
+    for directory, names in ((ICON_PLACES_DIR, ICON_PLACE_FILES), (ICON_APPS_DIR, ICON_APP_FILES)):
+        if not directory.is_dir():
+            continue
+        for name in names:
+            p = directory / name
+            if p.is_file() and not p.is_symlink():
+                out.append(p)
+    return out
+
+
+def svg_files(include_icons: bool = True) -> list[Path]:
+    out = theme_svg_files() + kvantum_svg_files()
+    if include_icons:
+        out.extend(icon_files())
+    return out
+
+
+def existing(paths: list[Path]) -> list[Path]:
+    return [p for p in paths if p.is_file()]
+
+
+# ---------------------------------------------------------------------------
+# INI / KDE section parsing (supports [Colors:Header][Inactive])
+# ---------------------------------------------------------------------------
+
+def split_sections(text: str):
+    preamble: list[str] = []
+    sections: list[list] = []
+    cur = None
+    for line in text.splitlines(keepends=True):
+        if not line.endswith("\n"):
+            line += "\n"
+        m = re.match(r"^(\[.+\])\s*$", line.rstrip("\r\n"))
+        if m:
+            cur = [m.group(1), line, []]
+            sections.append(cur)
+        elif cur is None:
+            preamble.append(line)
+        else:
+            cur[2].append(line)
+    return preamble, sections
+
+
+def section_map(text: str) -> dict[str, str]:
+    _, secs = split_sections(text)
+    return {hdr: "".join(body).strip() for hdr, _, body in secs}
+
+
+def kde_section_value(text: str, section: str, key: str) -> str | None:
+    _, secs = split_sections(text)
+    want = f"[{section}]"
+    for hdr, _, body in secs:
+        if hdr == want:
+            for line in body:
+                if line.startswith(key + "="):
+                    return line.split("=", 1)[1].strip()
+    return None
+
+
+def read_scheme_accent(path: Path) -> str | None:
+    text, _ = read_text_file(path)
+    if not text:
+        return None
+    val = kde_section_value(text, "Colors:Button", "DecorationFocus")
+    if not val:
+        return None
+    parts = [p.strip() for p in val.split(",")]
+    if len(parts) != 3:
+        return None
+    try:
+        return rgb_to_hex(tuple(int(x) for x in parts))
+    except ValueError:
+        return None
+
+
+def read_kde_accent() -> str | None:
+    text, _ = read_text_file(KDEGLOBALS_FILE)
+    if not text:
+        return None
+    for group in ("Colors:Button", "Colors:Window", "Colors:View"):
+        val = kde_section_value(text, group, "DecorationFocus")
+        if not val:
+            continue
+        parts = [p.strip() for p in val.split(",")]
+        if len(parts) == 3:
+            try:
+                return rgb_to_hex(tuple(int(x) for x in parts))
+            except ValueError:
+                continue
+    return None
+
+
+def patch_ini_section(text: str, section_hdr: str, updates: dict[str, str]) -> tuple[str, int]:
+    pre, secs = split_sections(text)
+    count = 0
+    out = list(pre)
+    for hdr, hline, body in secs:
+        out.append(hline)
+        if hdr == section_hdr:
+            for line in body:
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    if k in updates:
+                        new_line = f"{k}={updates[k]}\n"
+                        if new_line != line:
+                            count += 1
+                        out.append(new_line)
+                        continue
+                out.append(line)
+        else:
+            out.extend(body)
+    return "".join(out), count
+
+
+def transform_scheme_text(text: str, accent: str) -> tuple[str, int]:
+    pal = derive_palette(accent)
+    sel_fg = fill_text_for(accent)
+    rgb = lambda hx: rgb_string(hex_to_rgb(hx))
+    active_hi = GRAPHITE_HIGHLIGHT if is_graphite(accent) else pal["active"]
+    link_hi = GRAPHITE_HIGHLIGHT if is_graphite(accent) else pal["link"]
+    btn_active_hi = GRAPHITE_HIGHLIGHT if is_graphite(accent) else pal["light_strong"]
+    btn_link_hi = GRAPHITE_HIGHLIGHT if is_graphite(accent) else pal["button_link"]
+
+    normal_updates = {
+        "DecorationFocus": rgb(pal["accent"]),
+        "DecorationHover": rgb(pal["accent"]),
+        "ForegroundActive": rgb(active_hi),
+        "ForegroundLink": rgb(link_hi),
+        "ForegroundVisited": rgb(pal["visited"]),
+    }
+    button_updates = {
+        "DecorationFocus": rgb(pal["accent"]),
+        "DecorationHover": rgb(pal["accent"]),
+        "ForegroundActive": rgb(btn_active_hi),
+        "ForegroundLink": rgb(btn_link_hi),
+        "ForegroundVisited": rgb(pal["visited"]),
+    }
+    tooltip_updates = {
+        "DecorationFocus": rgb(pal["accent"]),
+        "DecorationHover": rgb(pal["accent"]),
+        "ForegroundActive": rgb(active_hi),
+        "ForegroundLink": rgb(link_hi),
+        "ForegroundVisited": rgb(pal["visited"]),
+    }
+    sel_updates = {
+        "BackgroundNormal": rgb(pal["sel_bg"]),
+        "BackgroundAlternate": rgb(pal["sel_alt"]),
+        "DecorationFocus": rgb(sel_fg),
+        "DecorationHover": rgb(sel_fg),
+        "ForegroundNormal": rgb(sel_fg),
+        "ForegroundActive": rgb(sel_fg),
+        "ForegroundInactive": rgb(sel_fg),
+        "ForegroundLink": rgb(sel_fg),
+        "ForegroundVisited": rgb(sel_fg),
+        "ForegroundNegative": rgb(sel_fg),
+        "ForegroundNeutral": rgb(sel_fg),
+        "ForegroundPositive": rgb(sel_fg),
+    }
+
+    total = 0
+    new = text
+    new, c = patch_ini_section(new, "[Colors:Button]", button_updates)
+    total += c
+    for sec in ("[Colors:Complementary]", "[Colors:Header]", "[Colors:Header][Inactive]", "[Colors:View]", "[Colors:Window]"):
+        new, c = patch_ini_section(new, sec, normal_updates)
+        total += c
+    new, c = patch_ini_section(new, "[Colors:Tooltip]", tooltip_updates)
+    total += c
+    new, c = patch_ini_section(new, "[Colors:Selection]", sel_updates)
+    total += c
+    return new, total
+
+
+def update_general_body(body: list[str], scheme_hash: str) -> list[str]:
+    out: list[str] = []
+    saw_cs = saw_hash = False
+    for line in body:
+        stripped = line.rstrip("\r\n")
+        if stripped.startswith("ColorScheme="):
+            if not saw_cs:
+                out.append(f"ColorScheme={SCHEME_NAME}\n")
+                saw_cs = True
+        elif stripped.startswith("ColorSchemeHash="):
+            if not saw_hash:
+                out.append(f"ColorSchemeHash={scheme_hash}\n")
+                saw_hash = True
+        else:
+            out.append(line)
+    if not saw_cs:
+        out.append(f"ColorScheme={SCHEME_NAME}\n")
+    if not saw_hash:
+        out.append(f"ColorSchemeHash={scheme_hash}\n")
+    return out
+
+
+def rebuild_kdeglobals(kde_text: str, scheme_text: str, scheme_hash: str) -> str:
+    preamble, secs = split_sections(kde_text)
+    _, scheme_secs = split_sections(scheme_text)
+    scheme_map = OrderedDict((hdr, (hline, body)) for hdr, hline, body in scheme_secs)
+    existing_hdrs = {hdr for hdr, _, _ in secs}
+    missing = [hdr for hdr in scheme_map if hdr.startswith(("[ColorEffects:", "[Colors:")) and hdr not in existing_hdrs]
+    missing_done = False
+    out = list(preamble)
+    for hdr, hline, body in secs:
+        if hdr.startswith(("[ColorEffects:", "[Colors:")):
+            if hdr in scheme_map:
+                h2, b2 = scheme_map[hdr]
+                out.append(h2)
+                out.extend(b2)
+            else:
+                out.append(hline)
+                out.extend(body)
+        elif hdr == "[General]":
+            if missing and not missing_done:
+                for mhdr in missing:
+                    h2, b2 = scheme_map[mhdr]
+                    out.append(h2)
+                    out.extend(b2)
+                missing_done = True
+            out.append(hline)
+            out.extend(update_general_body(body, scheme_hash))
+        elif hdr == "[WM]" and "[WM]" in scheme_map:
+            out.append(hline)
+            wm_vals = dict(l.strip().split("=", 1) for l in scheme_map["[WM]"][1] if "=" in l)
+            for line in body:
+                if "=" in line:
+                    k, _v = line.split("=", 1)
+                    if k in wm_vals:
+                        out.append(f"{k}={wm_vals[k]}\n")
+                        continue
+                out.append(line)
+        else:
+            out.append(hline)
+            out.extend(body)
+    if missing and not missing_done:
+        for mhdr in missing:
+            h2, b2 = scheme_map[mhdr]
+            out.append(h2)
+            out.extend(b2)
+    return "".join(out)
+
+
+# ---------------------------------------------------------------------------
+# Slot-aware updaters for structured config files
+# ---------------------------------------------------------------------------
+
+def transform_kvconfig(text: str, accent: str) -> tuple[str, int]:
+    pal = derive_palette(accent)
+    sel_fg = fill_text_for(accent)
+    link_hi = GRAPHITE_HIGHLIGHT if is_graphite(accent) else pal["link"]
+    visited = pal["visited"]
+    total = 0
+    new, c = patch_ini_section(text, "[GeneralColors]", {
+        "highlight.color": pal["sel_bg"],
+        "highlight.text.color": sel_fg,
+        "link.color": link_hi,
+        "link.visited.color": visited,
+        "progress.indicator.text.color": sel_fg,
+    })
+    total += c
+    new, c = patch_ini_section(new, "[PanelButtonCommand]", {"text.toggle.color": sel_fg})
+    total += c
+    new, c = patch_ini_section(new, "[ItemView]", {"text.toggle.color": sel_fg})
+    total += c
+    new, c = patch_ini_section(new, "[MenuItem]", {"text.focus.color": sel_fg})
+    total += c
+    new, c = patch_ini_section(new, "[Tab]", {"text.toggle.color": sel_fg})
+    total += c
+    return new, total
+
+
+def transform_gtk_css(text: str, accent: str, is_colors_css: bool) -> tuple[str, int]:
+    pal = derive_palette(accent)
+    sel_fg = fill_text_for(accent)
+    link_hi = GRAPHITE_HIGHLIGHT if is_graphite(accent) else pal["link"]
+    accent_fg_hi = GRAPHITE_HIGHLIGHT if is_graphite(accent) else pal["active"]
+    if is_colors_css:
+        defs = {
+            "link_color_breeze": link_hi,
+            "link_visited_color_breeze": pal["visited"],
+            "theme_button_decoration_focus_backdrop_breeze": pal["accent"],
+            "theme_button_decoration_focus_breeze": pal["accent"],
+            "theme_button_foreground_active_breeze": sel_fg,
+            "theme_hovering_selected_bg_color_breeze": pal["sel_alt"],
+            "theme_selected_bg_color_breeze": pal["sel_bg"],
+            "theme_selected_fg_color_breeze": sel_fg,
+            "theme_view_active_decoration_color_breeze": pal["accent"],
+        }
+    else:
+        defs = {
+            "link_color_breeze": link_hi,
+            "link_visited_color_breeze": pal["visited"],
+            "theme_hovering_selected_bg_color_breeze": pal["sel_alt"],
+            "theme_selected_bg_color_breeze": pal["sel_bg"],
+            "theme_selected_fg_color_breeze": sel_fg,
+            "accent_color": accent_fg_hi,
+            "accent_bg_color": pal["sel_bg"],
+            "accent_fg_color": sel_fg,
+            "theme_selected_bg_color": pal["sel_bg"],
+            "theme_selected_fg_color": sel_fg,
+        }
+    total = 0
+    new = text
+    for name, val in defs.items():
+        pat = re.compile(rf"^(@define-color\s+{re.escape(name)}\s+)#[0-9a-fA-F]{{6}};", re.M)
+        def repl(m, v=val):
+            nonlocal total
+            out_s = f"{m.group(1)}{v};"
+            if out_s.lower() != m.group(0).lower():
+                total += 1
+            return out_s
+        new = pat.sub(repl, new)
+    return new, total
+
+
+def transform_clock_qml(text: str, accent: str) -> tuple[str, int]:
+    pal = derive_palette(accent)
+    sel_fg = fill_text_for(accent)
+    fg_accent = GRAPHITE_HIGHLIGHT if is_graphite(accent) else pal["active"]
+    total = 0
+
+    def sub(pat, repl_fn, s):
+        nonlocal total
+        def wrap(m):
+            nonlocal total
+            r = repl_fn(m)
+            if r != m.group(0):
+                total += 1
+            return r
+        return re.sub(pat, wrap, s, flags=re.S)
+
+    new = text
+    # Focus ring borders (#88, #99, #b3)
+    new = sub(r'(border\.color:\s*(?:activeFocus\s*\?\s*)?")#88[0-9a-fA-F]{6}(")', lambda m: f"{m.group(1)}#88{fg_accent[1:]}{m.group(2)}", new)
+    new = sub(r'(activeFocus\s*\?\s*")#99[0-9a-fA-F]{6}(")', lambda m: f"{m.group(1)}#99{fg_accent[1:]}{m.group(2)}", new)
+    new = sub(r'(activeFocus\s*\?\s*")#b3[0-9a-fA-F]{6}(")', lambda m: f"{m.group(1)}#b3{pal['light_strong'][1:]}{m.group(2)}", new)
+    # :ss accent seconds text
+    new = sub(r'(text:\s*":"\s*\+\s*root\.secStr\s*color:\s*")#[0-9a-fA-F]{6}(")', lambda m: f"{m.group(1)}{fg_accent}{m.group(2)}", new)
+    # todayBtn solid fill + border + label
+    new = sub(
+        r'(todayMouse\.pressed\s*\?\s*")#[0-9a-fA-F]{6}("\s*:\s*\(todayMouse\.containsMouse\s*\?\s*")#[0-9a-fA-F]{6}("\s*:\s*")#[0-9a-fA-F]{6}(")',
+        lambda m: f"{m.group(1)}{pal['kv_deep']}{m.group(2)}{pal['sel_alt']}{m.group(3)}{pal['sel_bg']}{m.group(4)}",
+        new,
+    )
+    new = sub(
+        r'(!root\.isCurrentMonth\s*\?\s*")#[0-9a-fA-F]{6}("\s*:\s*"#12ffffff")',
+        lambda m: f"{m.group(1)}{pal['active']}{m.group(2)}",
+        new,
+    )
+    new = sub(
+        r'(id:\s*todayLabel\b.*?color:\s*!root\.isCurrentMonth\s*\?\s*")#[0-9a-fA-F]{6}(")',
+        lambda m: f"{m.group(1)}{sel_fg}{m.group(2)}",
+        new,
+    )
+    # isToday circle + border + dayLabel
+    new = sub(
+        r'(color:\s*(?:modelData|cell)\.isToday\s*\?\s*")#[0-9a-fA-F]{6}("\s*:\s*"transparent"\s*border\.width:\s*(?:1|(?:modelData|cell)\.isToday\s*\?\s*1\s*:\s*0)\s*border\.color:\s*(?:(?:modelData|cell)\.isToday\s*\?\s*")?)#[0-9a-fA-F]{6}(")',
+        lambda m: f"{m.group(1)}{pal['sel_bg']}{m.group(2)}{pal['active']}{m.group(3)}",
+        new,
+    )
+    new = sub(
+        r'(id:\s*dayLabel\b.*?color:\s*(?:modelData|cell)\.isToday\s*\?\s*")#[0-9a-fA-F]{6}(")',
+        lambda m: f"{m.group(1)}{sel_fg}{m.group(2)}",
+        new,
+    )
+    return new, total
+
+
+def transform_media_qml(text: str, accent: str) -> tuple[str, int]:
+    pal = derive_palette(accent)
+    sel_fg = fill_text_for(accent)
+    fg_accent = GRAPHITE_HIGHLIGHT if is_graphite(accent) else pal["active"]
+    total = 0
+
+    def sub(pat, repl_fn, s):
+        nonlocal total
+        def wrap(m):
+            nonlocal total
+            r = repl_fn(m)
+            if r != m.group(0):
+                total += 1
+            return r
+        return re.sub(pat, wrap, s, flags=re.S)
+
+    new = text
+    new = sub(r'(border\.color:\s*(?:activeFocus\s*\?\s*)?")#88[0-9a-fA-F]{6}(")', lambda m: f"{m.group(1)}#88{fg_accent[1:]}{m.group(2)}", new)
+    new = sub(r'(border\.color:\s*(?:parent\.)?activeFocus\s*\?\s*")#99[0-9a-fA-F]{6}(")', lambda m: f"{m.group(1)}#99{fg_accent[1:]}{m.group(2)}", new)
+    new = sub(r'(activeFocus\s*\?\s*")#b3[0-9a-fA-F]{6}(")', lambda m: f"{m.group(1)}#b3{pal['light_strong'][1:]}{m.group(2)}", new)
+    # Player identity subtitle
+    new = sub(
+        r'(text:\s*root\.player\s*\?\s*root\.player\.identity\s*:\s*"".*?color:\s*")#[0-9a-fA-F]{6}(")',
+        lambda m: f"{m.group(1)}{fg_accent}{m.group(2)}",
+        new,
+    )
+    # pToggleBtn primary action button fill + border + icon color
+    new = sub(
+        r'(pToggle\.pressed\s*&&\s*canAct\s*\?\s*")#[0-9a-fA-F]{6}("\s*:\s*\(pToggle\.containsMouse\s*&&\s*canAct\s*\?\s*")#[0-9a-fA-F]{6}("\s*:\s*")#[0-9a-fA-F]{6}(")',
+        lambda m: f"{m.group(1)}{pal['kv_deep']}{m.group(2)}{pal['sel_alt']}{m.group(3)}{pal['sel_bg']}{m.group(4)}",
+        new,
+    )
+    new = sub(
+        r'(id:\s*pToggleBtn\b.*?border\.color:\s*activeFocus\s*\?\s*"#b3[0-9a-fA-F]{6}"\s*:\s*")#[0-9a-fA-F]{6}(")',
+        lambda m: f"{m.group(1)}{pal['active']}{m.group(2)}",
+        new,
+    )
+    new = sub(
+        r'(id:\s*pToggleIcon\b.*?color:\s*")#[0-9a-fA-F]{6}(")',
+        lambda m: f"{m.group(1)}{sel_fg}{m.group(2)}",
+        new,
+    )
+    return new, total
+
+
+def transform_alacritty(text: str, accent: str) -> tuple[str, int]:
+    pal = derive_palette(accent)
+    fg_accent = GRAPHITE_HIGHLIGHT if is_graphite(accent) else pal["accent"]
+    total = 0
+
+    def patch_key(src, sec, key, hex_val):
+        nonlocal total
+        val = "0x" + hex_val[1:].upper()
+        pat = re.compile(rf"(?ms)(^\[{re.escape(sec)}\]\s*\n.*?^{re.escape(key)}\s*=\s*\")(0x[0-9a-fA-F]{{6}})(\")")
+        def repl(m):
+            nonlocal total
+            if m.group(2).upper() != val:
+                total += 1
+            return f"{m.group(1)}{val}{m.group(3)}"
+        return pat.sub(repl, src)
+
+    new = patch_key(text, "colors.normal", "cyan", fg_accent)
+    new = patch_key(new, "colors.bright", "cyan", pal["bright"])
+    return new, total
+
+
+def transform_zed_theme(text: str, accent: str) -> tuple[str, int]:
+    pal = derive_palette(accent)
+    fg_accent = GRAPHITE_HIGHLIGHT if is_graphite(accent) else pal["active"]
+    sel_bg = pal["sel_bg"]
+    data = json.loads(text)
+    style = data["themes"][0]["style"]
+    changes = 0
+
+    def set_k(d, k, v):
+        nonlocal changes
+        if d.get(k) != v:
+            d[k] = v
+            changes += 1
+
+    set_k(style, "border.focused", fg_accent)
+    set_k(style, "border.selected", fg_accent + "80")
+    set_k(style, "element.active", sel_bg + "40")
+    set_k(style, "element.selected", sel_bg + "45")
+    set_k(style, "drop_target.background", sel_bg + "28")
+    set_k(style, "ghost_element.active", sel_bg + "40")
+    set_k(style, "ghost_element.selected", sel_bg + "45")
+    set_k(style, "text.accent", fg_accent)
+    set_k(style, "icon.accent", fg_accent)
+    set_k(style, "panel.focused_border", fg_accent)
+    set_k(style, "pane.focused_border", fg_accent)
+    set_k(style, "editor.highlighted_line.background", fg_accent + "1a")
+    set_k(style, "editor.document_highlight.read_background", fg_accent + "20")
+    set_k(style, "editor.document_highlight.write_background", fg_accent + "30")
+    set_k(style, "terminal.ansi.cyan", fg_accent)
+    set_k(style, "terminal.ansi.bright_cyan", pal["bright"])
+    set_k(style, "terminal.ansi.dim_cyan", fg_accent + "80")
+    set_k(style, "link_text.hover", fg_accent)
+    set_k(style, "renamed", fg_accent)
+    set_k(style, "renamed.background", fg_accent + "15")
+    set_k(style, "renamed.border", fg_accent)
+    players = style.get("players", [])
+    if len(players) >= 1:
+        set_k(players[0], "selection", sel_bg + "55")
+        set_k(players[0], "background", sel_bg)
+    if len(players) >= 2:
+        set_k(players[1], "cursor", fg_accent)
+        set_k(players[1], "selection", sel_bg + "45")
+        set_k(players[1], "background", fg_accent)
+    syntax = style.get("syntax", {})
+    for sk in ("function.builtin", "link_uri", "preproc", "property", "punctuation.list_marker", "string.special.symbol", "variable.member", "variable.parameter"):
+        if sk in syntax:
+            set_k(syntax[sk], "color", fg_accent)
+    if "string.regex" in syntax:
+        set_k(syntax["string.regex"], "color", pal["light"])
+
+    if changes == 0:
+        return text, 0
+    return json.dumps(data, indent=2) + "\n", changes
+
+
+def transform_appletsrc(text: str, accent: str) -> tuple[str, int]:
+    pal = derive_palette(accent)
+    fg_accent = GRAPHITE_HIGHLIGHT if is_graphite(accent) else pal["accent"]
+    new_list = [fg_accent, pal["mid2"], pal["mid3"], pal["mid_alt"], pal["mid1"], pal["light"], "#9a9a9a"]
+    new_grad = [{"color": fg_accent, "position": 0}, {"color": pal["gradient_end"], "position": 1}]
+    changes = 0
+
+    def walk_lists(obj):
+        nonlocal changes
+        if isinstance(obj, dict):
+            bc = obj.get("backgroundColor")
+            if isinstance(bc, dict) and isinstance(bc.get("list"), list):
+                if bc["list"] != new_list:
+                    bc["list"] = list(new_list)
+                    changes += 1
+            if isinstance(bc, dict) and isinstance(bc.get("gradient"), dict) and "stops" in bc["gradient"]:
+                if bc["gradient"]["stops"] != new_grad:
+                    bc["gradient"]["stops"] = [dict(s) for s in new_grad]
+                    changes += 1
+            for k in ("foregroundColor", "border", "borderSecondary"):
+                sub = obj.get(k)
+                if isinstance(sub, dict):
+                    if isinstance(sub.get("list"), list) and sub["list"] != new_list:
+                        sub["list"] = list(new_list)
+                        changes += 1
+                    col = sub.get("color")
+                    if isinstance(col, dict) and isinstance(col.get("list"), list) and col["list"] != new_list:
+                        col["list"] = list(new_list)
+                        changes += 1
+            sh = obj.get("shadow")
+            if isinstance(sh, dict):
+                for sk in ("background", "foreground"):
+                    col = sh.get(sk, {}).get("color")
+                    if isinstance(col, dict) and isinstance(col.get("list"), list) and col["list"] != new_list:
+                        col["list"] = list(new_list)
+                        changes += 1
+            for v in obj.values():
+                walk_lists(v)
+        elif isinstance(obj, list):
+            for v in obj:
+                walk_lists(v)
+
+    def update_pill_accent_borders(sect):
+        nonlocal changes
+        for st in ("needsAttention", "expanded"):
+            st_obj = sect.get(st, {})
+            if st_obj.get("enabled") is not True:
+                continue
+            bcol = st_obj.get("border", {}).get("color")
+            if isinstance(bcol, dict) and bcol.get("custom") != fg_accent:
+                bcol["custom"] = fg_accent
+                changes += 1
+
+    lines = text.splitlines(keepends=True)
+    out = []
+    for line in lines:
+        if line.startswith("globalSettings="):
+            d = json.loads(line.split("=", 1)[1])
+            walk_lists(d)
+            if isinstance(d.get("widgets"), dict):
+                update_pill_accent_borders(d["widgets"])
+            for _pname, pdict in d.get("configurationOverrides", {}).get("overrides", {}).items():
+                if isinstance(pdict, dict):
+                    update_pill_accent_borders(pdict)
+            # trayWidgets stays strictly neutral (rgba(255,255,255,0.09) hover, zero accent tint).
+            out.append("globalSettings=" + json.dumps(d, separators=(",", ":")) + "\n")
+        else:
+            out.append(line)
+    new_text = "".join(out)
+    return new_text, changes
+
+
+# ---------------------------------------------------------------------------
+# SVG / SVGZ recolor (with lossless graphite slot tracking)
+# ---------------------------------------------------------------------------
+
+def build_svg_mapping(old_accents: list[str], new_accent: str) -> tuple[dict[str, str], dict[str, str]]:
+    """Return (hex_to_new_hex, hex_to_token_name) skipping neutral source hexes."""
+    new_pal = derive_palette(new_accent)
+    mapping: dict[str, str] = {}
+    tok_of: dict[str, str] = {}
+    for old in old_accents:
+        if is_graphite(old):
+            continue
+        old_pal = derive_palette(old)
+        for name, old_hex in old_pal.items():
+            if is_neutral(old_hex):
+                continue
+            key = old_hex[1:]
+            val = new_pal[name][1:]
+            if key not in mapping:
+                mapping[key] = val
+                tok_of[key] = name
+    return mapping, tok_of
+
+
+def apply_kvantum_svg_slots(text: str, accent: str) -> tuple[str, int]:
+    """Ensure Kvantum solid-fill elements always carry exact sel_bg (never accent).
+
+    Attribute order in Kvantum SVGs is arbitrary (style before id is common), so
+    match whole elements and inspect id/style attributes instead of regexes that
+    assume a fixed order.
+    """
+    sel_bg = derive_palette(accent)["sel_bg"]
+    total = 0
+    id_re = re.compile(r'\bid="([^"]+)"')
+    solid_id_re = re.compile(r"^(?:itemview-toggled(?:-[a-z0-9]+)*|menuitem-normal(?:-[a-z0-9]+)*)$")
+    style_re = re.compile(r'style="([^"]*)"', re.S)
+    fill_re = re.compile(r"(fill:)#[0-9a-fA-F]{6}")
+
+    def fix_tag(m: re.Match) -> str:
+        nonlocal total
+        tag = m.group(0)
+        mid = id_re.search(tag)
+        if not mid or not solid_id_re.match(mid.group(1)):
+            return tag
+        sm = style_re.search(tag)
+        if not sm or not fill_re.search(sm.group(1)):
+            return tag
+        new_style = fill_re.sub(lambda x: f"{x.group(1)}{sel_bg}", sm.group(1))
+        new_tag = tag[:sm.start(1)] + new_style + tag[sm.end(1):]
+        if new_tag != tag:
+            total += 1
+        return new_tag
+
+    new = re.sub(r"<(?:path|rect)\b[^>]*>", fix_tag, text, flags=re.S)
+
+    for gid in ("dark_checked_bg", "linearGradient3096", "linearGradient3878", "linearGradient1933"):
+        def fix_grad(m: re.Match) -> str:
+            nonlocal total
+            block = m.group(0)
+            new_block = re.sub(r"(stop-color:)#[0-9a-fA-F]{6}", lambda x: f"{x.group(1)}{sel_bg}", block)
+            if new_block != block:
+                total += 1
+            return new_block
+        new = re.sub(
+            rf'<linearGradient\b[^>]*\bid="{gid}"[^>]*>.*?</linearGradient>',
+            fix_grad,
+            new,
+            flags=re.S,
+        )
+
+    sel_fg = fill_text_for(accent)
+    for fgid, glyph_id in (("menu-checkbox-checked-focused", "path6601"), ("menu-radio-checked-focused", "rect6807")):
+        def fix_focused_menu(m: re.Match) -> str:
+            nonlocal total
+            block = m.group(0)
+            def fix_child(cm: re.Match) -> str:
+                nonlocal total
+                tag = cm.group(0)
+                mid = id_re.search(tag)
+                if not mid:
+                    return tag
+                cid = mid.group(1)
+                sm = style_re.search(tag)
+                if not sm:
+                    return tag
+                if cid == glyph_id:
+                    ns = re.sub(r"fill:#[0-9a-fA-F]{6}", f"fill:{sel_fg}", sm.group(1))
+                elif cid in ("rect6587", "rect6589", "rect6791", "rect6793"):
+                    ns = re.sub(r"fill:(?:#[0-9a-fA-F]{6}|url\(#[^)]+\))", "fill:url(#dark_checked_bg)", sm.group(1))
+                else:
+                    return tag
+                nt = tag[:sm.start(1)] + ns + tag[sm.end(1):]
+                if nt != tag:
+                    total += 1
+                return nt
+            return re.sub(r"<(?:path|rect)\b[^>]*>", fix_child, block, flags=re.S)
+        new = re.sub(
+            rf'<g\b[^>]*\bid="{fgid}"[^>]*>.*?</g>',
+            fix_focused_menu,
+            new,
+            flags=re.S,
+        )
+    return new, total
+
+
+def transform_svg_text(
+    text: str,
+    rel_key: str,
+    new_accent: str,
+    mapping: dict[str, str],
+    tok_of: dict[str, str],
+    old_slots: dict,
+    record_slots: dict,
+    is_kvantum_svg: bool,
+) -> tuple[str, int]:
+    new_pal = derive_palette(new_accent)
+    count = 0
+
+    # If leaving graphite, restore exact recorded token offsets first so static
+    # #737373 / #9a9a9a / #a6a6a6 neutral grays are never touched.
+    if rel_key in old_slots:
+        entries = old_slots[rel_key]
+        chars = list(text)
+        applied = 0
+        re_entries: list[list] = []
+        for ent in entries:
+            pos, tok_name = ent[0], ent[1]
+            if len(ent) >= 3:
+                expected = str(ent[2]).lower()
+            elif tok_name in GRAPHITE_PALETTE:
+                expected = GRAPHITE_PALETTE[tok_name].lower()
+            else:
+                continue
+            if tok_name not in new_pal:
+                continue
+            actual = "".join(chars[pos:pos + 7]).lower()
+            if actual == expected:
+                rep = new_pal[tok_name]
+                if rep != actual:
+                    chars[pos:pos + 7] = list(rep)
+                    applied += 1
+                re_entries.append([pos, tok_name, rep.lower()])
+        new = "".join(chars)
+        count += applied
+        if slots_needed(new_accent) and re_entries:
+            record_slots[rel_key] = re_entries
+    else:
+        slots_here: list[list] = []
+
+        def repl(m: re.Match) -> str:
+            nonlocal count
+            raw = m.group(0)
+            h = raw[1:].lower()
+            new_h = mapping.get(h)
+            if new_h:
+                tok = tok_of[h]
+                if slots_needed(new_accent):
+                    slots_here.append([m.start(), tok, "#" + new_h])
+                if new_h != h:
+                    count += 1
+                    return "#" + new_h
+            return raw
+
+        new = HEX6_ONLY_RE.sub(repl, text)
+        if slots_needed(new_accent) and slots_here:
+            record_slots[rel_key] = slots_here
+
+    if is_kvantum_svg:
+        new, kc = apply_kvantum_svg_slots(new, new_accent)
+        count += kc
+
+    return new, count
+
+
+# ---------------------------------------------------------------------------
+# Avatar
+# ---------------------------------------------------------------------------
+
+def regenerate_avatar(accent: str, initials: str) -> str:
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except Exception:
+        return "skipped (Pillow not installed)"
+    initials = "".join(ch for ch in initials.upper() if ch.isalnum())[:2] or "U"
+    r, g, b = hex_to_rgb(accent)
+    w = 512
+    base = Image.new("RGBA", (w, w), (0, 0, 0, 0))
+
+    def add_layer(draw_fn) -> None:
+        nonlocal base
+        layer = Image.new("RGBA", (w, w), (0, 0, 0, 0))
+        draw_fn(ImageDraw.Draw(layer))
+        base = Image.alpha_composite(base, layer)
+
+    # Solid #1e1e1e inner disc (no overwrite-mode alpha hole).
+    add_layer(lambda d: d.ellipse((14, 14, w - 14, w - 14), fill=(30, 30, 30, 255)))
+    # Crisp accent ring composited over the disc.
+    add_layer(lambda d: d.ellipse((14, 14, w - 14, w - 14), outline=(r, g, b, 255), width=18))
+    # Inner glass hairline rim: rgba(255, 255, 255, 0.07) -> alpha 18.
+    add_layer(lambda d: d.ellipse((32, 32, w - 32, w - 32), outline=(255, 255, 255, 18), width=3))
+
+    font = None
+    font_path = ""
+    font_index = 0
+    try:
+        out = subprocess.run(
+            ["fc-match", "-f", "%{file}\t%{index}", "Inter:weight=semibold"],
+            capture_output=True, text=True, timeout=5,
+        ).stdout.strip()
+        if "\t" in out:
+            font_path, idx_s = out.split("\t", 1)
+            font_index = int(idx_s) if idx_s.isdigit() else 0
+        elif out:
+            font_path = out
+    except Exception:
+        pass
+    if font_path and os.path.exists(font_path):
+        try:
+            font = ImageFont.truetype(font_path, 198, index=font_index)
+        except Exception:
+            font = ImageFont.load_default()
+    else:
+        font = ImageFont.load_default()
+
+    def draw_text(d) -> None:
+        bbox = d.textbbox((0, 0), initials, font=font)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        d.text(((w - tw) / 2 - bbox[0], (w - th) / 2 - bbox[1]), initials, font=font, fill=(242, 242, 242, 255))
+
+    add_layer(draw_text)
+    face_icon = HOME / ".face.icon"
+    tmp = face_icon.with_name(f".face.icon.smooth-tmp-{os.getpid()}")
+    base.resize((256, 256), Image.Resampling.LANCZOS).save(tmp, format="PNG")
+    os.replace(tmp, face_icon)
+    face_link = HOME / ".face"
+    if os.path.lexists(face_link):
+        face_link.unlink()
+    os.symlink(".face.icon", face_link)
+    return "updated"
+
+
+# ---------------------------------------------------------------------------
+# System helpers
+# ---------------------------------------------------------------------------
+
+def run_cmd(cmd: list[str], timeout: int = 30) -> subprocess.CompletedProcess | None:
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except Exception:
+        return None
+
+
+def update_icon_cache() -> None:
+    if ICON_THEME_DIR.is_dir() and shutil.which("gtk-update-icon-cache"):
+        run_cmd(["gtk-update-icon-cache", "-f", "-t", str(ICON_THEME_DIR)], timeout=60)
+
+
+PLASMASHELL_UNIT = "plasma-plasmashell.service"
+
+
+def plasmashell_pids() -> list[str]:
+    pids: list[str] = []
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return pids
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            raw = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        args = [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
+        if not args or Path(args[0]).name != "plasmashell":
+            continue
+        if any(a in ("--version", "-v") for a in args[1:]):
+            continue
+        pids.append(entry.name)
+    return sorted(pids, key=int)
+
+
+def plasmashell_unit_state() -> str:
+    r = run_cmd(["systemctl", "--user", "is-active", PLASMASHELL_UNIT], timeout=3)
+    return r.stdout.strip() if r else "unknown"
+
+
+def plasmashell_down() -> bool:
+    return not plasmashell_pids() and plasmashell_unit_state() in ("inactive", "failed", "unknown")
+
+
+def plasmashell_child_pids(pid: str) -> list[str]:
+    try:
+        raw = Path(f"/proc/{pid}/task/{pid}/children").read_text(encoding="ascii", errors="ignore")
+    except OSError:
+        return []
+    return raw.split()
+
+
+def stop_plasmashell() -> None:
+    run_cmd(["systemctl", "--user", "stop", PLASMASHELL_UNIT], timeout=15)
+    deadline = time.time() + 3.0
+    while time.time() < deadline and not plasmashell_down():
+        time.sleep(0.2)
+    if not plasmashell_down():
+        for pid in plasmashell_pids():
+            run_cmd(["kill", "-9", pid], timeout=3)
+        deadline = time.time() + 5.0
+        while time.time() < deadline and not plasmashell_down():
+            time.sleep(0.2)
+    run_cmd(["systemctl", "--user", "reset-failed", PLASMASHELL_UNIT], timeout=5)
+    if not plasmashell_down():
+        raise RuntimeError("plasmashell did not stop; refusing to edit live panel config")
+
+
+def start_plasmashell() -> None:
+    if plasmashell_unit_state() == "failed":
+        run_cmd(["systemctl", "--user", "reset-failed", PLASMASHELL_UNIT], timeout=5)
+    run_cmd(["systemctl", "--user", "start", PLASMASHELL_UNIT], timeout=30)
+    started_at = time.time()
+    deadline = time.time() + 10.0
+    active = False
+    while time.time() < deadline:
+        state = plasmashell_unit_state()
+        if state == "active":
+            active = True
+            break
+        if state == "failed":
+            break
+        time.sleep(0.2)
+    if not active:
+        return
+    deadline = time.time() + 8.0
+    while time.time() < deadline:
+        r = run_cmd(
+            ["qdbus6", "org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", "print('ready')"],
+            timeout=3,
+        )
+        if r and r.returncode == 0 and "ready" in r.stdout:
+            break
+        time.sleep(0.2)
+    quiet_since: float | None = None
+    deadline = time.time() + 8.0
+    while time.time() < deadline:
+        elapsed = time.time() - started_at
+        children = [child for pid in plasmashell_pids() for child in plasmashell_child_pids(pid)]
+        if elapsed >= 1.5 and not children:
+            if quiet_since is None:
+                quiet_since = time.time()
+            elif time.time() - quiet_since >= 0.4:
+                return
+        else:
+            quiet_since = None
+        time.sleep(0.1)
+
+
+def plasmashell_status() -> tuple[bool, str]:
+    state = plasmashell_unit_state()
+    pids = plasmashell_pids()
+    pid = ",".join(pids) if pids else "?"
+    return state == "active", (f"{state}, pid {pid}" if pid != "?" else state)
+
+
+def clear_caches() -> None:
+    cache = HOME / ".cache"
+    if not cache.is_dir():
+        return
+    for pattern in ("plasma*", "icon-cache.kcache", "ksycoca6*", "kwinsession.kcache", "smooth-recolor-*"):
+        for p in cache.glob(pattern):
+            try:
+                if p.is_dir() and not p.is_symlink():
+                    shutil.rmtree(p, ignore_errors=True)
+                else:
+                    p.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def reconfigure_desktop(icon_cache: bool = True) -> None:
+    run_cmd(["kbuildsycoca6", "--noincremental"], timeout=60)
+    run_cmd(["pkill", "-HUP", "-x", "xsettingsd"], timeout=5)
+    run_cmd(["busctl", "--user", "emit", "/KGlobalSettings", "org.kde.KGlobalSettings", "notifyChange", "ii", "0", "0"], timeout=5)
+    run_cmd(["busctl", "--user", "emit", "/KWin", "org.kde.KWin", "reloadConfig"], timeout=5)
+    run_cmd(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"], timeout=15)
+    if icon_cache:
+        update_icon_cache()
+
+
+def gnome_accent_name(accent: str) -> str:
+    accent = normalize_hex(accent)
+    for name, value in PRESETS.items():
+        if value == accent:
+            return GNOME_PRESET_ACCENTS[name]
+    h, _l, _s = rgb_to_hls(hex_to_rgb(accent))
+    hue = h * 360.0
+    return min(GNOME_HUE_ANCHORS, key=lambda item: min(abs(hue - item[1]), 360.0 - abs(hue - item[1])))[0]
+
+
+def set_gsettings_accent(accent: str) -> None:
+    if not shutil.which("gsettings"):
+        return
+    probe = run_cmd(["gsettings", "writable", "org.gnome.desktop.interface", "accent-color"], timeout=5)
+    if probe is not None and probe.returncode == 0 and probe.stdout.strip() == "true":
+        run_cmd(["gsettings", "set", "org.gnome.desktop.interface", "accent-color", gnome_accent_name(accent)], timeout=5)
+    run_cmd(["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", "prefer-dark"], timeout=5)
+
+
+def gsettings_color_scheme_check() -> tuple[str, str]:
+    if not shutil.which("gsettings"):
+        return "skip", "gsettings not installed"
+    r = run_cmd(["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"], timeout=5)
+    if r is None or r.returncode != 0:
+        return "skip", "could not read color-scheme"
+    value = r.stdout.strip().strip("'\"")
+    if value == "prefer-dark":
+        return "ok", value
+    return "mismatch", f"color-scheme is '{value}', expected 'prefer-dark'"
+
+
+def gsettings_accent_check(accent: str) -> tuple[str, str]:
+    want = gnome_accent_name(accent)
+    if not shutil.which("gsettings"):
+        return "skip", "gsettings not installed"
+    probe = run_cmd(["gsettings", "writable", "org.gnome.desktop.interface", "accent-color"], timeout=5)
+    if probe is None or probe.returncode != 0 or probe.stdout.strip() != "true":
+        return "skip", "accent-color key not available"
+    r = run_cmd(["gsettings", "get", "org.gnome.desktop.interface", "accent-color"], timeout=5)
+    if r is None or r.returncode != 0:
+        return "skip", "could not read accent-color"
+    value = r.stdout.strip().strip("'\"")
+    if value == want:
+        return "ok", value
+    return "mismatch", f"accent-color is '{value}', expected '{want}'"
+
+
+# ---------------------------------------------------------------------------
+# CLI helpers & state history
+# ---------------------------------------------------------------------------
+
+def label_for(accent: str, preset: str | None = None) -> str:
+    name = preset or preset_name_for(accent)
+    return f"{accent} ({name})" if name else accent
+
+
+def print_presets() -> None:
+    print("Presets (foreground accent -> solid fill, text, WCAG contrast):")
+    for name, value in PRESETS.items():
+        pal = derive_palette(value)
+        sel_bg, sel_alt, sel_fg, c_bg, c_alt = fill_contrast_info(value)
+        hi = f" (highlight {GRAPHITE_HIGHLIGHT})" if name == "graphite" else (" (baseline)" if name == "blue" else "")
+        print(f"  {name:<9} {value}  fill={sel_bg} hover={sel_alt} text={sel_fg}  contrast={c_bg:.2f}:1 / {c_alt:.2f}:1{hi}")
+
+
+def state_history(state: dict | None = None) -> list[str]:
+    state = read_state() if state is None else state
+    history = state.get("history")
+    if not isinstance(history, list):
+        return []
+    out: list[str] = []
+    for value in history:
+        if not isinstance(value, str):
+            continue
+        try:
+            value = normalize_hex(value)
+        except ValueError:
+            continue
+        if value not in out:
+            out.append(value)
+    return out
+
+
+def accent_candidates(include_presets: bool = True) -> list[str]:
+    out: list[str] = []
+    scheme = read_scheme_accent(SCHEME_PATH)
+    state = read_state()
+    values = [scheme, state.get("accent")] + state_history(state) + [BASE_ACCENT]
+    if include_presets:
+        values.extend(PRESETS.values())
+    for value in values:
+        if not value:
+            continue
+        try:
+            value = normalize_hex(value)
+        except ValueError:
+            continue
+        if value not in out:
+            out.append(value)
+    return out
+
+
+def write_state(accent: str, preset: str | None) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    old = read_state()
+    history = [accent]
+    for value in [old.get("accent")] + state_history(old):
+        if isinstance(value, str) and value not in history:
+            history.append(value)
+    payload = {
+        "accent": accent,
+        "preset": preset,
+        "updated": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "history": history[:20],
+    }
+    atomic_write_text(STATE_FILE, json.dumps(payload, indent=2) + "\n")
+
+
+# ---------------------------------------------------------------------------
+# Apply
+# ---------------------------------------------------------------------------
+
+def apply_everything(accent: str, mapping: dict[str, str], tok_of: dict[str, str], args, icon_changed_flag: list[bool]):
+    _old_slots_accent, old_slots = read_slots()
+    record_slots: dict[str, list] = {}
+    report: list[tuple[str, int, int, int]] = []
+
+    def rel_key(p: Path) -> str:
+        try:
+            return str(p.relative_to(HOME))
+        except ValueError:
+            return str(p)
+
+    # 1. Plasma style SVGs + colors
+    ws_files = theme_svg_files()
+    scanned = changed = reps = 0
+    for p in ws_files:
+        scanned += 1
+        text, is_gz = read_text_file(p)
+        if text is None:
+            continue
+        new, c = transform_svg_text(text, rel_key(p), accent, mapping, tok_of, old_slots, record_slots, False)
+        if new != text:
+            changed += 1
+            reps += c
+            if not args.dry_run:
+                write_text_file(p, new, is_gz)
+    if THEME_COLORS.is_file():
+        scanned += 1
+        text, _ = read_text_file(THEME_COLORS)
+        if text is not None:
+            new, c = transform_scheme_text(text, accent)
+            if new != text:
+                changed += 1
+                reps += c
+                if not args.dry_run:
+                    atomic_write_text(THEME_COLORS, new)
+    report.append(("Plasma style (WhiteSur-dark)", scanned, changed, reps))
+
+    # 2. Kvantum (.kvconfig + .svg)
+    scanned = changed = reps = 0
+    for p in kvantum_config_files():
+        scanned += 1
+        text, _ = read_text_file(p)
+        if text is None:
+            continue
+        new, c = transform_kvconfig(text, accent)
+        if new != text:
+            changed += 1
+            reps += c
+            if not args.dry_run:
+                atomic_write_text(p, new)
+    for p in kvantum_svg_files():
+        scanned += 1
+        text, is_gz = read_text_file(p)
+        if text is None:
+            continue
+        new, c = transform_svg_text(text, rel_key(p), accent, mapping, tok_of, old_slots, record_slots, True)
+        if new != text:
+            changed += 1
+            reps += c
+            if not args.dry_run:
+                write_text_file(p, new, is_gz)
+    report.append(("Kvantum (WhiteSurDark + Dolphin)", scanned, changed, reps))
+
+    # 3. Smooth plasmoids (clock/media QML)
+    scanned = changed = reps = 0
+    for p in existing(QML_FILES):
+        scanned += 1
+        text, _ = read_text_file(p)
+        if text is None:
+            continue
+        fn = transform_clock_qml if "local.smooth.clock" in str(p) else transform_media_qml
+        new, c = fn(text, accent)
+        if new != text:
+            changed += 1
+            reps += c
+            if not args.dry_run:
+                atomic_write_text(p, new)
+    report.append(("Smooth plasmoids (clock/media QML)", scanned, changed, reps))
+
+    # 4. GTK 3/4 CSS
+    scanned = changed = reps = 0
+    for p in existing(GTK_FILES):
+        scanned += 1
+        text, _ = read_text_file(p)
+        if text is None:
+            continue
+        new, c = transform_gtk_css(text, accent, p.name == "colors.css")
+        if new != text:
+            changed += 1
+            reps += c
+            if not args.dry_run:
+                atomic_write_text(p, new)
+    report.append(("GTK 3/4 CSS", scanned, changed, reps))
+
+    # 5. Alacritty
+    scanned = changed = reps = 0
+    if ALACRITTY_FILE.is_file():
+        scanned += 1
+        text, _ = read_text_file(ALACRITTY_FILE)
+        if text is not None:
+            new, c = transform_alacritty(text, accent)
+            if new != text:
+                changed += 1
+                reps += c
+                if not args.dry_run:
+                    atomic_write_text(ALACRITTY_FILE, new)
+    report.append(("Alacritty palette", scanned, changed, reps))
+
+    # 6. Zed theme
+    scanned = changed = reps = 0
+    if ZED_THEME_FILE.is_file():
+        scanned += 1
+        text, _ = read_text_file(ZED_THEME_FILE)
+        if text is not None:
+            new, c = transform_zed_theme(text, accent)
+            if new != text:
+                changed += 1
+                reps += c
+                if not args.dry_run:
+                    atomic_write_text(ZED_THEME_FILE, new)
+    report.append(("Zed theme", scanned, changed, reps))
+
+    # 7. Panel Colorizer (appletsrc)
+    scanned = changed = reps = 0
+    if PANEL_FILE.is_file():
+        scanned += 1
+        text, _ = read_text_file(PANEL_FILE)
+        if text is not None:
+            new, c = transform_appletsrc(text, accent)
+            if new != text:
+                changed += 1
+                reps += c
+                if not args.dry_run:
+                    atomic_write_text(PANEL_FILE, new)
+    report.append(("Panel Colorizer (appletsrc)", scanned, changed, reps))
+
+    # 8. WhiteSurDark color scheme + kdeglobals
+    scanned = changed = reps = 0
+    if SCHEME_PATH.is_file():
+        scanned += 1
+        scheme_text, _ = read_text_file(SCHEME_PATH)
+        if scheme_text is not None:
+            new_scheme, c = transform_scheme_text(scheme_text, accent)
+            if new_scheme != scheme_text:
+                changed += 1
+                reps += c
+                if not args.dry_run:
+                    atomic_write_text(SCHEME_PATH, new_scheme)
+            scheme_bytes = new_scheme.encode("utf-8")
+            scheme_hash = hashlib.sha1(scheme_bytes).hexdigest()
+            if KDEGLOBALS_FILE.is_file():
+                scanned += 1
+                kde_text, _ = read_text_file(KDEGLOBALS_FILE)
+                if kde_text is not None:
+                    new_kde = rebuild_kdeglobals(kde_text, new_scheme, scheme_hash)
+                    if new_kde != kde_text:
+                        changed += 1
+                        reps += 1
+                        if not args.dry_run:
+                            atomic_write_text(KDEGLOBALS_FILE, new_kde)
+    report.append(("WhiteSurDark color scheme + kdeglobals", scanned, changed, reps))
+
+    # 9. MacTahoe-dark folder/app icon accents
+    if not args.no_icons:
+        scanned = changed = reps = 0
+        for p in icon_files():
+            scanned += 1
+            text, is_gz = read_text_file(p)
+            if text is None:
+                continue
+            new, c = transform_svg_text(text, rel_key(p), accent, mapping, tok_of, old_slots, record_slots, False)
+            if new != text:
+                changed += 1
+                reps += c
+                icon_changed_flag[0] = True
+                if not args.dry_run:
+                    write_text_file(p, new, is_gz)
+        report.append(("MacTahoe-dark folder/app icon accents", scanned, changed, reps))
+
+    if not args.dry_run:
+        if slots_needed(accent):
+            write_slots(accent, record_slots)
+        elif GRAPHITE_SLOTS_FILE.exists():
+            # Preserve any icon slots only if --no-icons was used.
+            if args.no_icons:
+                kept = {k: v for k, v in old_slots.items() if "MacTahoe-dark/" in k}
+                if kept:
+                    write_slots(_old_slots_accent or accent, kept)
+                else:
+                    GRAPHITE_SLOTS_FILE.unlink(missing_ok=True)
+            else:
+                GRAPHITE_SLOTS_FILE.unlink(missing_ok=True)
+
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Verify
+# ---------------------------------------------------------------------------
+
+def wrong_chromatic_sets(accent: str) -> tuple[set[str], set[tuple[int, int, int]], dict[str, str]]:
+    pal = derive_palette(accent)
+    expected_hex = {h[1:] for h in pal.values()}
+    expected_rgb = {hex_to_rgb(pal[t]) for t in SCHEME_TRIPLET_TOKENS}
+    cand_hex: set[str] = set()
+    cand_rgb: set[tuple[int, int, int]] = set()
+    for cand in accent_candidates(include_presets=True):
+        if is_graphite(cand):
+            continue
+        try:
+            cpal = derive_palette(cand)
+        except ValueError:
+            continue
+        for v in cpal.values():
+            if not is_neutral(v):
+                cand_hex.add(v[1:])
+        for t in SCHEME_TRIPLET_TOKENS:
+            if not is_neutral(cpal[t]):
+                cand_rgb.add(hex_to_rgb(cpal[t]))
+    return cand_hex - expected_hex, cand_rgb - expected_rgb, pal
+
+
+def scan_wrong_hex(text: str, wrong: set[str]) -> Counter:
+    bad: Counter = Counter()
+    for m in HEX_RE.finditer(text):
+        h = m.group(0)[1:].lower()
+        if len(h) == 6:
+            if h in wrong:
+                bad[h] += 1
+        else:
+            part = h[2:]
+            if part in wrong:
+                bad[part] += 1
+    return bad
+
+
+def scan_wrong_0x(text: str, wrong: set[str]) -> Counter:
+    bad: Counter = Counter()
+    for m in ALAC_RE.finditer(text):
+        h = m.group(1).lower()
+        if h in wrong:
+            bad[h] += 1
+    return bad
+
+
+def scan_wrong_rgb(text: str, wrong: set[tuple[int, int, int]]) -> Counter:
+    bad: Counter = Counter()
+    for m in RGB_RE.finditer(text):
+        rgb = tuple(int(x) for x in m.groups())
+        if rgb in wrong:
+            bad[rgb] += 1
+    return bad
+
+
+def avatar_ring_matches(accent: str) -> bool | None:
+    try:
+        from PIL import Image
+    except Exception:
+        return None
+    try:
+        im = Image.open(HOME / ".face.icon").convert("RGBA")
+    except Exception:
+        return False
+    w, h = im.size
+    if w < 64 or h < 64:
+        return False
+    want = hex_to_rgb(accent)
+    probes = [
+        (w // 2, round(w * 0.041)),
+        (w // 2, round(w * 0.047)),
+        (w // 2, round(w * 0.053)),
+        (round(w * 0.041), h // 2),
+        (w - 1 - round(w * 0.041), h // 2),
+    ]
+    hits = 0
+    for x, y in probes:
+        try:
+            r, g, b, a = im.getpixel((x, y))
+        except Exception:
+            continue
+        if a >= 150 and max(abs(r - want[0]), abs(g - want[1]), abs(b - want[2])) <= 16:
+            hits += 1
+    return hits >= 2
+
+
+def avatar_has_holes() -> bool | None:
+    try:
+        from PIL import Image
+    except Exception:
+        return None
+    try:
+        im = Image.open(HOME / ".face.icon").convert("RGBA")
+    except Exception:
+        return None
+    w, h = im.size
+    cx, cy = w / 2.0, h / 2.0
+    rmax = w * 0.36
+    for dx in range(-5, 6):
+        for dy in range(-5, 6):
+            x = int(cx + dx * rmax / 5)
+            y = int(cy + dy * rmax / 5)
+            if (x - cx) ** 2 + (y - cy) ** 2 <= rmax ** 2 and im.getpixel((x, y))[3] < 240:
+                return True
+    return False
+
+
+def kvantum_slot_errors(path: Path, sel_bg: str, sel_fg: str) -> list[str]:
+    text, _ = read_text_file(path)
+    if text is None:
+        return []
+    errs: list[str] = []
+    name = path.name
+    id_re = re.compile(r'\bid="([^"]+)"')
+    style_re = re.compile(r'style="([^"]*)"', re.S)
+    for m in re.finditer(r"<(?:path|rect)\b[^>]*>", text, flags=re.S):
+        tag = m.group(0)
+        mid = id_re.search(tag)
+        if not mid or not re.match(r"^(?:itemview-toggled(?:-[a-z0-9]+)*|menuitem-normal(?:-[a-z0-9]+)*)$", mid.group(1)):
+            continue
+        sm = style_re.search(tag)
+        if not sm:
+            continue
+        fills = [x.lower() for x in re.findall(r"fill:(#[0-9a-fA-F]{6})", sm.group(1))]
+        if fills and any(f != sel_bg for f in fills):
+            errs.append(f"{name}: {mid.group(1)} fill {fills[0]} != {sel_bg}")
+    for gid in ("dark_checked_bg", "linearGradient3096", "linearGradient3878", "linearGradient1933"):
+        gm = re.search(rf'<linearGradient\b[^>]*\bid="{gid}"[^>]*>.*?</linearGradient>', text, flags=re.S)
+        if not gm:
+            errs.append(f"{name}: missing gradient {gid}")
+            continue
+        cols = [x.lower() for x in re.findall(r"stop-color:(#[0-9a-fA-F]{6})", gm.group(0))]
+        if not cols or any(c != sel_bg for c in cols):
+            errs.append(f"{name}: gradient {gid} stops {cols} != {sel_bg}")
+    for fgid, body_ids, glyph_id in (
+        ("menu-checkbox-checked-focused", ("rect6587", "rect6589"), "path6601"),
+        ("menu-radio-checked-focused", ("rect6791", "rect6793"), "rect6807"),
+    ):
+        gm = re.search(rf'<g\b[^>]*\bid="{fgid}"[^>]*>.*?</g>', text, flags=re.S)
+        if gm:
+            block = gm.group(0)
+            for bid in body_ids:
+                bm = re.search(rf'<(?:path|rect)\b[^>]*\bid="{bid}"[^>]*>', block, flags=re.S)
+                if not bm:
+                    errs.append(f"{name}: missing {fgid}/{bid}")
+                elif "fill:url(#dark_checked_bg)" not in bm.group(0):
+                    errs.append(f"{name}: {fgid}/{bid} should use fill:url(#dark_checked_bg)")
+            gm_el = re.search(rf'<(?:path|rect)\b[^>]*\bid="{glyph_id}"[^>]*>', block, flags=re.S)
+            if not gm_el:
+                errs.append(f"{name}: missing {fgid}/{glyph_id}")
+            elif f"fill:{sel_fg}" not in gm_el.group(0).lower():
+                errs.append(f"{name}: {fgid}/{glyph_id} should use fill:{sel_fg}")
+    for m in re.finditer(r"<(?:path|rect)\b[^>]*>", text, flags=re.S):
+        tag = m.group(0)
+        mid = id_re.search(tag)
+        if not mid or not re.match(r"^menubaritem-(?:pressed|toggled)(?:-[a-z0-9]+)*$", mid.group(1)):
+            continue
+        sm = style_re.search(tag)
+        if not sm:
+            continue
+        fill = re.search(r"fill:(#[0-9a-fA-F]{6})", sm.group(1))
+        op = re.search(r"fill-opacity:([0-9.]+)", sm.group(1))
+        if not fill or fill.group(1).lower() != "#ffffff" or not op or abs(float(op.group(1)) - 0.12) > 1e-6:
+            errs.append(f"{name}: {mid.group(1)} should stay neutral #ffffff@0.12")
+    return errs
+
+
+def kwin_klassy_errors() -> list[str]:
+    errs: list[str] = []
+    kw_path = HOME / ".config/kwinrc"
+    kw_text, _ = read_text_file(kw_path)
+    if kw_text:
+        def kw(sec, key):
+            return kde_section_value(kw_text, sec, key)
+        if kw("Effect-better_blur_dx", "Saturation") != "100":
+            errs.append("kwinrc better_blur_dx Saturation is not 100")
+        if kw("Effect-better_blur_dx", "Contrast") not in ("100", "101", "102", "103"):
+            errs.append("kwinrc better_blur_dx Contrast outside 100-103")
+        if kw("Effect-better_blur_dx", "Brightness") not in ("98", "99", "100"):
+            errs.append("kwinrc better_blur_dx Brightness outside 98-100")
+        if kw("Effect-better_blur_dx", "CornerRadius") != "16":
+            errs.append("kwinrc better_blur_dx CornerRadius is not 16")
+        if kw("Round-Corners", "Size") != "16" or kw("Round-Corners", "InactiveCornerRadius") != "16":
+            errs.append("kwinrc Round-Corners Size/InactiveCornerRadius is not 16")
+        if kw("Plugins", "fadingpopupsEnabled") != "false":
+            errs.append("kwinrc fadingpopupsEnabled is not false")
+        if kw("Plugins", "better_blur_dxEnabled") != "true":
+            errs.append("kwinrc better_blur_dxEnabled is not true")
+        wc = kw("Effect-better_blur_dx", "WindowClasses") or ""
+        if "systemsettings" in wc:
+            errs.append("kwinrc better_blur_dx WindowClasses includes systemsettings")
+        if kw("Effect-scale", "InScale") != "0.94" or kw("Effect-scale", "OutScale") != "0.94":
+            errs.append("kwinrc Effect-scale InScale/OutScale is not 0.94/0.94")
+        if kw("org.kde.kdecoration2", "ButtonsOnRight") != "IAX":
+            errs.append("kwinrc ButtonsOnRight is not IAX")
+    kl_path = HOME / ".config/klassy/klassyrc"
+    kl_text, _ = read_text_file(kl_path)
+    if kl_text:
+        def kl(sec, key):
+            return kde_section_value(kl_text, sec, key)
+        if kl("Windeco", "WindowCornerRadius") != "16":
+            errs.append("klassyrc WindowCornerRadius is not 16")
+        for key in ("TitleBarOpacityActive", "TitleBarOpacityInactive"):
+            if kl("TitleBarOpacity", key) != "74":
+                errs.append(f"klassyrc {key} is not 74")
+    return errs
+
+
+def restore_files_snapshot(snapshot: dict[Path, str]) -> list[str]:
+    restored: list[str] = []
+    for path, wanted in snapshot.items():
+        current, _ = read_text_file(path)
+        if current is not None and current != wanted:
+            atomic_write_text(path, wanted)
+            restored.append(path.name)
+    return restored
+
+
+def run_verify(accent: str, *, skip_icons=False, skip_avatar=False, quiet=False) -> int:
+    wrong_hex, wrong_rgb, pal = wrong_chromatic_sets(accent)
+    sel_fg = fill_text_for(accent)
+    fg_accent = GRAPHITE_HIGHLIGHT if is_graphite(accent) else pal["accent"]
+    sel_bg, sel_alt, _sf, c_bg, c_alt = fill_contrast_info(accent)
+
+    cats: dict[str, list[str]] = {k: [] for k in ("contrast", "stale", "scheme", "misc", "gsettings", "icons", "avatar", "plasma")}
+    if c_bg < MIN_CONTRAST or c_alt < MIN_CONTRAST:
+        cats["contrast"].append(f"contrast below {MIN_CONTRAST}:1 for {accent}: fill={c_bg:.2f}:1, hover={c_alt:.2f}:1")
+    for tok in ("active", "link"):
+        tok_hex = GRAPHITE_HIGHLIGHT if is_graphite(accent) else pal[tok]
+        for bg in ("#2b2b2b", "#333333"):
+            cr = contrast_ratio(tok_hex, bg)
+            if cr < MIN_CONTRAST:
+                cats["contrast"].append(f"foreground {tok} ({tok_hex}) is {cr:.2f}:1 on {bg}, below {MIN_CONTRAST}:1")
+
+    all_managed: list[Path] = (
+        svg_files(include_icons=not skip_icons)
+        + existing([THEME_COLORS])
+        + kvantum_config_files()
+        + existing(QML_FILES)
+        + existing(GTK_FILES)
+        + existing([ALACRITTY_FILE, ZED_THEME_FILE, PANEL_FILE, SCHEME_PATH, KDEGLOBALS_FILE])
+    )
+    stale_files: list[str] = []
+    for path in all_managed:
+        text, _ = read_text_file(path)
+        if text is None:
+            continue
+        bad = scan_wrong_hex(text, wrong_hex)
+        if path == ALACRITTY_FILE:
+            bad.update(scan_wrong_0x(text, wrong_hex))
+        if path in (THEME_COLORS, SCHEME_PATH, KDEGLOBALS_FILE):
+            bad.update(scan_wrong_rgb(text, wrong_rgb))
+        if bad:
+            summary = ", ".join(f"#{k}:{v}" for k, v in bad.most_common(4))
+            rel = str(path).replace(str(HOME), "~")
+            stale_files.append(f"{rel} ({summary})")
+
+    if stale_files:
+        cats["stale"].append(f"{len(stale_files)} file(s) still contain a non-current accent token")
+        cats["stale"].extend("  " + item for item in stale_files[:12])
+        if len(stale_files) > 12:
+            cats["stale"].append(f"  ... and {len(stale_files) - 12} more")
+
+    # kdeglobals & scheme sync (including [Colors:Header][Inactive] and [WM]!)
+    scheme_text, _ = read_text_file(SCHEME_PATH)
+    kde_text, _ = read_text_file(KDEGLOBALS_FILE)
+    if scheme_text is None:
+        cats["scheme"].append(f"missing color scheme: {SCHEME_PATH}")
+    if kde_text is None:
+        cats["scheme"].append(f"missing kdeglobals: {KDEGLOBALS_FILE}")
+    if scheme_text is not None and kde_text is not None:
+        s_acc = read_scheme_accent(SCHEME_PATH)
+        if s_acc != accent:
+            cats["scheme"].append(f"color scheme accent is {s_acc}, expected {accent}")
+        else:
+            s_secs = section_map(scheme_text)
+            k_secs = section_map(kde_text)
+            for hdr, body in s_secs.items():
+                if (hdr.startswith("[Colors:") or hdr.startswith("[ColorEffects:")) and k_secs.get(hdr) != body:
+                    cats["scheme"].append(f"kdeglobals {hdr} differs from WhiteSurDark.colors")
+                    break
+            want_hash = hashlib.sha1(scheme_text.encode("utf-8")).hexdigest()
+            if kde_section_value(kde_text, "General", "ColorSchemeHash") != want_hash:
+                cats["scheme"].append("kdeglobals ColorSchemeHash is not synced with WhiteSurDark.colors")
+            if kde_section_value(kde_text, "General", "ColorScheme") != SCHEME_NAME:
+                cats["scheme"].append("kdeglobals ColorScheme is not WhiteSurDark")
+            for wm_key in ("activeBackground", "inactiveBackground"):
+                if kde_section_value(scheme_text, "WM", wm_key) != "30,30,30":
+                    cats["scheme"].append(f"WhiteSurDark.colors [WM] {wm_key} is not 30,30,30")
+                if kde_section_value(kde_text, "WM", wm_key) != "30,30,30":
+                    cats["scheme"].append(f"kdeglobals [WM] {wm_key} is not 30,30,30")
+            if kde_section_value(kde_text, "Colors:Selection", "BackgroundNormal") != rgb_string(hex_to_rgb(pal["sel_bg"])):
+                cats["scheme"].append("kdeglobals selection background does not match sel_bg")
+            if kde_section_value(kde_text, "Colors:Selection", "ForegroundNormal") != rgb_string(hex_to_rgb(sel_fg)):
+                cats["scheme"].append("kdeglobals selection foreground does not match contrast-safe sel_fg")
+
+    # Component assertions
+    def require_contains(path: Path, needle: str, desc: str) -> None:
+        text, _ = read_text_file(path)
+        if text is None:
+            cats["misc"].append(f"missing file: {str(path).replace(str(HOME), '~')}")
+        elif needle.lower() not in text.lower():
+            cats["misc"].append(f"{desc}: expected '{needle}' in {str(path).replace(str(HOME), '~')}")
+
+    require_contains(QML_FILES[0], pal["sel_bg"], "clock today fill")
+    require_contains(QML_FILES[1], pal["sel_bg"], "media primary button fill")
+    require_contains(KVANTUM_DIR / "WhiteSurDark/WhiteSurDark.kvconfig", f"highlight.color={pal['sel_bg']}", "Kvantum selection fill")
+    require_contains(KVANTUM_DIR / "WhiteSurDark/WhiteSurDark.kvconfig", f"highlight.text.color={sel_fg}", "Kvantum selection text")
+    require_contains(KVANTUM_DIR / "WhiteSurDark/WhiteSurDark.kvconfig", f"link.color={GRAPHITE_HIGHLIGHT if is_graphite(accent) else pal['link']}", "Kvantum link")
+    require_contains(KVANTUM_DIR / "WhiteSurDarkDolphin/WhiteSurDarkDolphin.kvconfig", f"highlight.color={pal['sel_bg']}", "Kvantum Dolphin selection fill")
+    require_contains(KVANTUM_DIR / "WhiteSurDarkDolphin/WhiteSurDarkDolphin.kvconfig", "reduce_window_opacity=26", "Kvantum Dolphin opacity (seam fix)")
+    require_contains(GTK_FILES[0], f"@define-color accent_color {GRAPHITE_HIGHLIGHT if is_graphite(accent) else pal['active']};", "GTK3 accent_color")
+    require_contains(GTK_FILES[0], f"@define-color accent_bg_color {pal['sel_bg']};", "GTK3 accent_bg_color")
+    require_contains(GTK_FILES[0], f"@define-color accent_fg_color {sel_fg};", "GTK3 accent_fg_color")
+    require_contains(GTK_FILES[1], f"@define-color theme_selected_bg_color_breeze {pal['sel_bg']};", "GTK3 colors.css selected bg")
+    require_contains(GTK_FILES[2], f"@define-color accent_color {GRAPHITE_HIGHLIGHT if is_graphite(accent) else pal['active']};", "GTK4 accent_color")
+    require_contains(ALACRITTY_FILE, "0x" + fg_accent[1:].upper(), "Alacritty cyan slot")
+    zed_fg = GRAPHITE_HIGHLIGHT if is_graphite(accent) else pal["active"]
+    require_contains(ZED_THEME_FILE, f'"text.accent": "{zed_fg}"', "Zed text.accent")
+    require_contains(PANEL_FILE, fg_accent, "Panel Colorizer accent")
+    require_contains(PANEL_FILE, pal["gradient_end"], "Panel Colorizer gradient")
+    require_contains(PANEL_FILE, pal["mid3"], "Panel Colorizer palette")
+    require_contains(GTK_FILES[3], f"@define-color theme_selected_bg_color_breeze {pal['sel_bg']};", "GTK4 colors.css selected bg")
+    g3_txt, _ = read_text_file(GTK_FILES[0])
+    if g3_txt is None:
+        cats["misc"].append(f"missing file: {str(GTK_FILES[0]).replace(str(HOME), '~')}")
+    elif ":focus-visible" in g3_txt or "button:focus," not in g3_txt:
+        cats["misc"].append("GTK3 focus ring should use :focus (not GTK4-only :focus-visible)")
+    require_contains(GTK_FILES[2], ":focus-visible", "GTK4 focus ring")
+
+    for kv_svg in kvantum_svg_files():
+        for err in kvantum_slot_errors(kv_svg, pal["sel_bg"], sel_fg):
+            cats["misc"].append(err)
+    for gtk_colors in (GTK_FILES[1], GTK_FILES[3]):
+        gtxt, _ = read_text_file(gtk_colors)
+        if gtxt is not None:
+            drift = sorted({h for h in ("#063356", "#205075") if h in gtxt.lower()})
+            if drift:
+                cats["misc"].append(f"{gtk_colors.name} contains kde-gtk-config drift colors: {', '.join(drift)}")
+    for err in kwin_klassy_errors():
+        cats["misc"].append(err)
+
+    # Neutral trayWidgets hover check
+    ap_txt, _ = read_text_file(PANEL_FILE)
+    if ap_txt:
+        for line in ap_txt.splitlines():
+            if line.startswith("globalSettings="):
+                gd = json.loads(line.split("=", 1)[1])
+                tw_h = gd.get("trayWidgets", {}).get("hovered", {}).get("backgroundColor", {})
+                if tw_h.get("custom", "").lower() != "#ffffff" or abs(float(tw_h.get("alpha", -1)) - 0.09) > 1e-6:
+                    cats["misc"].append(f"Panel Colorizer trayWidgets.hovered is {tw_h.get('custom')}@{tw_h.get('alpha')}, expected #ffffff@0.09")
+
+    gs_status, gs_detail = gsettings_accent_check(accent)
+    if gs_status == "mismatch":
+        cats["gsettings"].append("gsettings " + gs_detail)
+    cs_status, cs_detail = gsettings_color_scheme_check()
+    if cs_status == "mismatch":
+        cats["gsettings"].append("gsettings " + cs_detail)
+
+    if not skip_icons:
+        found_folder = any(
+            p.parent == ICON_PLACES_DIR and (t := read_text_file(p)[0]) and pal["icon_back_top"] in t.lower()
+            for p in icon_files()
+        )
+        if not found_folder:
+            cats["icons"].append("MacTahoe-dark folder highlight tokens do not match the current accent")
+        found_app = any(
+            p.parent == ICON_APPS_DIR and (t := read_text_file(p)[0]) and pal["accent"] in t.lower()
+            for p in icon_files()
+        )
+        if not found_app:
+            cats["icons"].append("MacTahoe-dark custom app icon accents do not match the current accent")
+
+    avatar_status = "skipped (no initials file)"
+    if not skip_avatar and INITIALS_FILE.is_file():
+        if not (HOME / ".face.icon").is_file():
+            cats["avatar"].append("avatar ~/.face.icon is missing")
+            avatar_status = "missing"
+        elif not (HOME / ".face").is_symlink():
+            cats["avatar"].append("~/.face is not a symlink to .face.icon")
+            avatar_status = "bad symlink"
+        else:
+            ring_ok = avatar_ring_matches(accent)
+            holes = avatar_has_holes()
+            if ring_ok is False:
+                cats["avatar"].append("avatar ring does not use the current accent")
+                avatar_status = "ring mismatch"
+            elif holes is True:
+                cats["avatar"].append("avatar inner disc/rim has transparent holes")
+                avatar_status = "alpha hole"
+            else:
+                avatar_status = "ok"
+
+    active, plasma_state = plasmashell_status()
+    if not active:
+        cats["plasma"].append(f"plasmashell is not active ({plasma_state})")
+
+    errors = [e for k in ("contrast", "stale", "scheme", "misc", "gsettings", "icons", "avatar", "plasma") for e in cats[k]]
+
+    if not quiet:
+        print(f"  [{'ok' if not cats['contrast'] else 'fail'}]   solid fill contrast: {sel_fg} on {sel_bg} ({c_bg:.2f}:1), hover {sel_alt} ({c_alt:.2f}:1)")
+        if cats["stale"]:
+            print(f"  [fail] {len(all_managed)} managed files scanned, {len(stale_files)} contain stale tokens")
+        elif not all_managed:
+            print("  [fail] no managed files found")
+        else:
+            print(f"  [ok]   {len(all_managed)} managed files scanned, 0 stale accent tokens")
+        print(f"  [{'ok' if not cats['scheme'] else 'fail'}]   WhiteSurDark scheme, kdeglobals, and uniform [WM] headers in sync")
+        print(f"  [{'ok' if not cats['misc'] else 'fail'}]   Kvantum, Panel Colorizer, plasmoids, GTK, Alacritty, Zed")
+        if gs_status == "skip" and cs_status == "skip":
+            print(f"  [skip] GTK/GNOME accent + dark preference ({gs_detail})")
+        else:
+            gs_ok = gs_status in ("ok", "skip") and cs_status in ("ok", "skip")
+            print(f"  [{'ok' if gs_ok else 'fail'}]   GTK/GNOME accent {gs_detail} / color-scheme {cs_detail}")
+        if skip_icons:
+            print("  [skip] MacTahoe-dark folder and app icon accents (--no-icons)")
+        else:
+            print(f"  [{'ok' if not cats['icons'] else 'fail'}]   MacTahoe-dark folder and app icon accents")
+        if skip_avatar:
+            print("  [skip] avatar (--no-avatar)")
+        elif avatar_status == "ok":
+            print("  [ok]   avatar ring and ~/.face symlink")
+        elif avatar_status.startswith("skipped"):
+            print(f"  [skip] avatar ({avatar_status})")
+        else:
+            print(f"  [fail] avatar ring and ~/.face symlink ({avatar_status})")
+        print(f"  [{'ok' if active else 'fail'}]   plasmashell: {plasma_state}")
+        if errors:
+            for e in errors:
+                print("         - " + e)
+            print(f"FAIL: {len(errors)} issue(s) for accent {label_for(accent)}")
+        else:
+            print(f"PASS: {label_for(accent)} is consistent everywhere.")
+    return 1 if errors else 0
+
+
+# ---------------------------------------------------------------------------
+# Commands
+# ---------------------------------------------------------------------------
+
+def cmd_show() -> int:
+    state = read_state()
+    accent = read_scheme_accent(SCHEME_PATH) or state.get("accent") or BASE_ACCENT
+    try:
+        accent = normalize_hex(accent)
+        pal = derive_palette(accent)
+    except ValueError:
+        print(f"Current accent: {accent} (invalid, run --verify)", file=sys.stderr)
+        return 1
+    sel_bg, sel_alt, sel_fg, c_bg, c_alt = fill_contrast_info(accent)
+    print(f"Current accent:  {label_for(accent)}")
+    print(f"Solid fill:      {sel_bg} (hover {sel_alt}) with {sel_fg} text ({c_bg:.2f}:1 / {c_alt:.2f}:1)")
+    print(f"State file:      {STATE_FILE} ({'present' if STATE_FILE.exists() else 'not written yet'})")
+    initials = INITIALS_FILE.read_text(encoding="utf-8").strip() if INITIALS_FILE.is_file() else ""
+    print(f"Avatar initials: {initials or 'not set (avatar updates skipped)'}")
+    print()
+    print("Derived tokens:")
+    items = list(pal.items())
+    for i in range(0, len(items), 2):
+        row = ""
+        for name, value in items[i:i + 2]:
+            row += f"  {name:<18} {value}"
+        print(row)
+    return 0
+
+
+def print_dry_run(report) -> None:
+    print("Dry run, nothing written. Planned changes:")
+    total_changed = total_rep = 0
+    for label, _scanned, changed, replacements in report:
+        total_changed += changed
+        total_rep += replacements
+        if changed:
+            print(f"  {label:<44} {changed:>3} file(s), {replacements:>5} token(s)")
+        else:
+            print(f"  {label:<44}   no change")
+    print(f"  {'Total':<44} {total_changed:>3} file(s), {total_rep:>5} token(s)")
+    print("Live run would also: stop/restart plasma-plasmashell, clear Plasma caches,")
+    print("run kbuildsycoca6, reconfigure KWin, refresh the icon cache, and sync the GTK accent setting.")
+
+
+def cmd_apply(accent: str, preset: str | None, args) -> int:
+    state = read_state()
+    scheme_accent = read_scheme_accent(SCHEME_PATH)
+    state_accent = state.get("accent")
+    try:
+        state_accent = normalize_hex(state_accent) if state_accent else None
+    except ValueError:
+        state_accent = None
+    old_primary = scheme_accent or state_accent or BASE_ACCENT
+    old_candidates = accent_candidates(include_presets=True)
+
+    err = validate_accent(accent)
+    if err:
+        print(f"smooth-recolor: error: {err}", file=sys.stderr)
+        return 2
+
+    mapping, tok_of = build_svg_mapping(old_candidates, accent)
+    sel_bg, sel_alt, sel_fg, c_bg, c_alt = fill_contrast_info(accent)
+
+    initials = None
+    if args.initials:
+        initials = "".join(ch for ch in args.initials.upper() if ch.isalnum())[:2]
+        if not initials:
+            print("smooth-recolor: error: --initials needs 1-2 letters", file=sys.stderr)
+            return 2
+    elif INITIALS_FILE.is_file():
+        initials = INITIALS_FILE.read_text(encoding="utf-8").strip()[:2] or None
+
+    print(f"Smooth recolor: {label_for(old_primary)} -> {label_for(accent, preset)}")
+    print(f"  Solid fill contrast: {sel_fg} on {sel_bg} ({c_bg:.2f}:1), hover {sel_alt} ({c_alt:.2f}:1)")
+    if args.dry_run:
+        icon_changed_flag = [False]
+        report = apply_everything(accent, mapping, tok_of, args, icon_changed_flag)
+        print_dry_run(report)
+        if not args.no_avatar:
+            print(f"  Avatar ring: would {'regenerate for ' + repr(initials) if initials else 'be skipped (no initials file yet)'}")
+        if args.initials:
+            print(f"  Initials: would save '{initials}' to {INITIALS_FILE}")
+        return 0
+
+    stop_attempted = False
+    started = False
+    icon_changed_flag = [False]
+    try:
+        stop_attempted = True
+        stop_plasmashell()
+
+        report = apply_everything(accent, mapping, tok_of, args, icon_changed_flag)
+        gtk_snapshot: dict[Path, str] = {}
+        for gp in existing(GTK_FILES):
+            gtxt, _gz = read_text_file(gp)
+            if gtxt is not None:
+                gtk_snapshot[gp] = gtxt
+
+        if args.initials:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            INITIALS_FILE.write_text(initials + "\n", encoding="utf-8")
+
+        avatar_result = "skipped (--no-avatar)"
+        if not args.no_avatar:
+            if initials:
+                avatar_result = regenerate_avatar(accent, initials)
+            else:
+                avatar_result = "skipped (no initials file; pass --initials AA once)"
+
+        write_state(accent, preset)
+
+        clear_caches()
+        reconfigure_desktop(icon_cache=False)
+        # kde-gtk-config reacts to KGlobalSettings.notifyChange by regenerating
+        # gtk-3.0/gtk-4.0 colors.css; wait briefly and restore our locked copy.
+        time.sleep(0.8)
+        restore_files_snapshot(gtk_snapshot)
+        start_plasmashell()
+        started = True
+        time.sleep(0.4)
+        restored_gtk = restore_files_snapshot(gtk_snapshot)
+        if restored_gtk:
+            print("  Restored GTK CSS after kde-gtk-config rewrite: " + ", ".join(restored_gtk))
+        run_cmd(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"], timeout=15)
+        set_gsettings_accent(accent)
+        if icon_changed_flag[0] or not args.no_icons:
+            update_icon_cache()
+    except Exception as exc:
+        print(f"smooth-recolor: error: {exc}", file=sys.stderr)
+        print("If files were partially updated, re-run the same command to finish.", file=sys.stderr)
+        return 1
+    finally:
+        if stop_attempted and not started and not plasmashell_pids():
+            start_plasmashell()
+
+    print("Changes applied:")
+    total_changed = total_rep = 0
+    for label, _scanned, changed, replacements in report:
+        total_changed += changed
+        total_rep += replacements
+        if changed:
+            print(f"  {label:<44} {changed:>3} file(s), {replacements:>5} token(s)")
+        else:
+            print(f"  {label:<44}   no change")
+    if not args.no_avatar:
+        print(f"  {'Avatar ring':<44} {avatar_result}")
+    print(f"  {'Total':<44} {total_changed:>3} file(s), {total_rep:>5} token(s)")
+    print()
+    print(f"Verification for {label_for(accent, preset)}:")
+    rc = run_verify(accent, skip_icons=args.no_icons, skip_avatar=args.no_avatar)
+    if rc == 0:
+        print("Tip: restart open GTK apps to refresh their accent, and log out once if taskbar icons keep the old accent.")
+    return rc
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="smooth-recolor",
+        description="Change the accent color across every Smooth setup component with >= 4.5:1 solid-fill contrast.",
+        epilog="Run without sudo. Presets: " + ", ".join(PRESETS),
+    )
+    p.add_argument("--accent", metavar="COLOR", help="accent color as #rrggbb or a preset name")
+    p.add_argument("--preset", metavar="NAME", help="use a named preset (see --list-presets)")
+    p.add_argument("--from-kde", action="store_true", help="read the accent currently stored in kdeglobals and apply it everywhere")
+    p.add_argument("--initials", metavar="AA", help="avatar initials (stored in ~/.config/smooth-theme/initials)")
+    p.add_argument("--no-icons", action="store_true", help="leave MacTahoe-dark folder/app icon accents unchanged")
+    p.add_argument("--no-avatar", action="store_true", help="leave the monogram avatar unchanged")
+    p.add_argument("--dry-run", action="store_true", help="show planned changes without writing files or restarting services")
+    p.add_argument("--verify", action="store_true", help="check that every managed file uses the current accent")
+    p.add_argument("--show", action="store_true", help="print the current accent, solid-fill contrast, and derived palette")
+    p.add_argument("--list-presets", action="store_true", help="list built-in accent presets and contrast ratios")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if os.geteuid() == 0:
+        print("smooth-recolor: error: do NOT run with sudo; it only edits your user configs.", file=sys.stderr)
+        return 2
+
+    modes = [bool(args.accent), bool(args.preset), args.from_kde, args.verify, args.show, args.list_presets]
+    if sum(modes) > 1:
+        print("smooth-recolor: error: choose only one of --accent, --preset, --from-kde, --verify, --show, --list-presets", file=sys.stderr)
+        return 2
+    if not any(modes):
+        parser.print_help()
+        return 2
+
+    if args.list_presets:
+        print_presets()
+        return 0
+    if args.show:
+        return cmd_show()
+
+    if args.verify:
+        state = read_state()
+        accent = read_scheme_accent(SCHEME_PATH) or state.get("accent") or BASE_ACCENT
+        try:
+            accent = normalize_hex(accent)
+        except ValueError:
+            print(f"smooth-recolor: error: invalid current accent: {accent}", file=sys.stderr)
+            return 1
+        print(f"Verification for {label_for(accent)}:")
+        return run_verify(accent, skip_icons=args.no_icons, skip_avatar=args.no_avatar)
+
+    preset: str | None = None
+    if args.preset:
+        key = args.preset.strip().lower()
+        if key not in PRESETS:
+            print(f"smooth-recolor: error: unknown preset '{args.preset}'. Valid: {', '.join(PRESETS)}", file=sys.stderr)
+            return 2
+        accent, preset = PRESETS[key], key
+    elif args.accent:
+        try:
+            accent, preset = resolve_color(args.accent)
+        except ValueError as exc:
+            print(f"smooth-recolor: error: {exc}", file=sys.stderr)
+            return 2
+    elif args.from_kde:
+        accent = read_kde_accent()
+        if not accent:
+            print("smooth-recolor: error: no accent color found in kdeglobals", file=sys.stderr)
+            return 2
+        preset = preset_name_for(accent)
+    else:
+        parser.print_help()
+        return 2
+
+    return cmd_apply(accent, preset, args)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\nsmooth-recolor: interrupted", file=sys.stderr)
+        sys.exit(130)

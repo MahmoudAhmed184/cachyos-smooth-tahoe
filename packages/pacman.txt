@@ -1,0 +1,4 @@
+ark
+inter-font
+kio-admin
+kvantum

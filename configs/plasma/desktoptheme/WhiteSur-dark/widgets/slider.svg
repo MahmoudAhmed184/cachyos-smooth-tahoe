@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="120" height="80" viewBox="0 0 120 80">
+  <defs>
+    <linearGradient id="knobGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="65%" stop-color="#f2f2f2"/>
+      <stop offset="100%" stop-color="#e2e2e2"/>
+    </linearGradient>
+    <radialGradient id="hoverHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="55%" stop-color="#0091ff" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#0091ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="focusHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="50%" stop-color="#0091ff" stop-opacity="0.46"/>
+      <stop offset="100%" stop-color="#0091ff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- 20x20 handle => r=9.2 knob sits flush at 0% and 100% -->
+  <rect id="hint-tile-center" x="0" y="0" width="4" height="4" opacity="0"/>
+  <rect id="hint-handle-size" x="10" y="0" width="20" height="20" opacity="0"/>
+
+  <!-- INACTIVE GROOVE: exact 8px total (top=3, center=2, bottom=3), symmetric 3px caps, ZERO row overlap! -->
+  <g id="groove-topleft" transform="translate(0,26)">
+    <rect width="4" height="3" opacity="0"/>
+    <path d="M 4,1 A 3,2 0 0 0 1,3 L 4,3 Z" fill="#ffffff" fill-opacity="0.16"/>
+    <path d="M 4,1 A 3,2 0 0 0 1,3 L 1.7,3 A 2.3,1.4 0 0 1 4,1.6 Z" fill="#ffffff" fill-opacity="0.10"/>
+  </g>
+  <g id="groove-top" transform="translate(4,26)">
+    <rect width="4" height="3" opacity="0"/>
+    <rect y="1" width="4" height="2" fill="#ffffff" fill-opacity="0.16"/>
+    <rect y="1" width="4" height="0.6" fill="#ffffff" fill-opacity="0.10"/>
+  </g>
+  <g id="groove-topright" transform="translate(8,26)">
+    <rect width="4" height="3" opacity="0"/>
+    <path d="M 0,1 A 3,2 0 0 1 3,3 L 0,3 Z" fill="#ffffff" fill-opacity="0.16"/>
+    <path d="M 0,1 A 3,2 0 0 1 3,3 L 2.3,3 A 2.3,1.4 0 0 0 0,1.6 Z" fill="#ffffff" fill-opacity="0.10"/>
+  </g>
+  <g id="groove-left" transform="translate(0,29)">
+    <rect width="4" height="2" opacity="0"/>
+    <rect x="1" width="3" height="2" fill="#ffffff" fill-opacity="0.16"/>
+  </g>
+  <g id="groove-center" transform="translate(4,29)">
+    <rect width="4" height="2" fill="#ffffff" fill-opacity="0.16"/>
+  </g>
+  <g id="groove-right" transform="translate(8,29)">
+    <rect width="4" height="2" opacity="0"/>
+    <rect width="3" height="2" fill="#ffffff" fill-opacity="0.16"/>
+  </g>
+  <g id="groove-bottomleft" transform="translate(0,31)">
+    <rect width="4" height="3" opacity="0"/>
+    <path d="M 1,0 A 3,2 0 0 0 4,2 L 4,0 Z" fill="#ffffff" fill-opacity="0.16"/>
+  </g>
+  <g id="groove-bottom" transform="translate(4,31)">
+    <rect width="4" height="3" opacity="0"/>
+    <rect width="4" height="2" fill="#ffffff" fill-opacity="0.16"/>
+  </g>
+  <g id="groove-bottomright" transform="translate(8,31)">
+    <rect width="4" height="3" opacity="0"/>
+    <path d="M 3,0 A 3,2 0 0 1 0,2 L 0,0 Z" fill="#ffffff" fill-opacity="0.16"/>
+  </g>
+
+  <!-- ACTIVE GROOVE-HIGHLIGHT: exact symmetric matching rows, ZERO seams! -->
+  <g id="groove-highlight-topleft" transform="translate(20,26)">
+    <rect width="4" height="3" opacity="0"/>
+    <path d="M 4,1 A 3,2 0 0 0 1,3 L 4,3 Z" fill="#36a6ff"/>
+    <path d="M 4,1 A 3,2 0 0 0 1,3 L 1.7,3 A 2.3,1.4 0 0 1 4,1.6 Z" fill="#ffffff" fill-opacity="0.28"/>
+  </g>
+  <g id="groove-highlight-top" transform="translate(24,26)">
+    <rect width="4" height="3" opacity="0"/>
+    <rect y="1" width="4" height="2" fill="#36a6ff"/>
+    <rect y="1" width="4" height="0.6" fill="#ffffff" fill-opacity="0.28"/>
+  </g>
+  <g id="groove-highlight-topright" transform="translate(28,26)">
+    <rect width="4" height="3" opacity="0"/>
+    <path d="M 0,1 A 3,2 0 0 1 3,3 L 0,3 Z" fill="#36a6ff"/>
+    <path d="M 0,1 A 3,2 0 0 1 3,3 L 2.3,3 A 2.3,1.4 0 0 0 0,1.6 Z" fill="#ffffff" fill-opacity="0.28"/>
+  </g>
+  <g id="groove-highlight-left" transform="translate(20,29)">
+    <rect width="4" height="2" opacity="0"/>
+    <rect x="1" width="3" height="2" fill="#0091ff"/>
+  </g>
+  <g id="groove-highlight-center" transform="translate(24,29)">
+    <rect width="4" height="2" fill="#0091ff"/>
+  </g>
+  <g id="groove-highlight-right" transform="translate(28,29)">
+    <rect width="4" height="2" opacity="0"/>
+    <rect width="3" height="2" fill="#0091ff"/>
+  </g>
+  <g id="groove-highlight-bottomleft" transform="translate(20,31)">
+    <rect width="4" height="3" opacity="0"/>
+    <path d="M 1,0 A 3,2 0 0 0 4,2 L 4,0 Z" fill="#0084ea"/>
+  </g>
+  <g id="groove-highlight-bottom" transform="translate(24,31)">
+    <rect width="4" height="3" opacity="0"/>
+    <rect width="4" height="2" fill="#0084ea"/>
+  </g>
+  <g id="groove-highlight-bottomright" transform="translate(28,31)">
+    <rect width="4" height="3" opacity="0"/>
+    <path d="M 3,0 A 3,2 0 0 1 0,2 L 0,0 Z" fill="#0084ea"/>
+  </g>
+
+  <g id="horizontal-slider-handle" transform="translate(0,44)">
+    <rect width="20" height="20" opacity="0"/>
+    <circle cx="10" cy="10.4" r="9.6" fill="#121212" fill-opacity="0.30"/>
+    <circle cx="10" cy="10" r="9.2" fill="url(#knobGrad)"/>
+    <circle cx="10" cy="10" r="8.7" fill="none" stroke="#ffffff" stroke-opacity="0.65" stroke-width="0.6"/>
+  </g>
+  <g id="horizontal-slider-hover" transform="translate(26,44)">
+    <rect width="24" height="24" opacity="0"/>
+    <circle cx="12" cy="12" r="12" fill="url(#hoverHalo)"/>
+  </g>
+  <g id="horizontal-slider-focus" transform="translate(56,44)">
+    <rect width="24" height="24" opacity="0"/>
+    <circle cx="12" cy="12" r="12" fill="url(#focusHalo)"/>
+  </g>
+  <g id="horizontal-slider-shadow" transform="translate(86,44)">
+    <rect width="22" height="22" opacity="0"/>
+    <circle cx="11" cy="11.6" r="10.2" fill="#121212" fill-opacity="0.22"/>
+  </g>
+
+  <use id="vertical-slider-handle" xlink:href="#horizontal-slider-handle"/>
+  <use id="vertical-slider-hover" xlink:href="#horizontal-slider-hover"/>
+  <use id="vertical-slider-focus" xlink:href="#horizontal-slider-focus"/>
+  <use id="vertical-slider-shadow" xlink:href="#horizontal-slider-shadow"/>
+</svg>

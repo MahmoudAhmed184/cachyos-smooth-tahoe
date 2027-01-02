@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+ <defs>
+  <linearGradient id="bg" x1="32" y1="4" x2="32" y2="60" gradientUnits="userSpaceOnUse">
+   <stop offset="0%" stop-color="#333333" />
+   <stop offset="100%" stop-color="#1e1e1e" />
+  </linearGradient>
+  <linearGradient id="rim" x1="32" y1="4" x2="32" y2="60" gradientUnits="userSpaceOnUse">
+   <stop offset="0%" stop-color="#ffffff" stop-opacity=".14" />
+   <stop offset="100%" stop-color="#ffffff" stop-opacity=".06" />
+  </linearGradient>
+ </defs>
+ <rect x="4" y="5" width="56" height="56" rx="13" fill="#000" fill-opacity=".30" />
+ <rect x="4" y="4" width="56" height="56" rx="13" fill="url(#bg)" />
+ <rect x="4.5" y="4.5" width="55" height="55" rx="12.5" fill="none" stroke="url(#rim)" stroke-width="1" />
+ <circle cx="15" cy="14" r=".9" fill="#f2f2f2" fill-opacity=".6" />
+ <circle cx="48" cy="13" r=".8" fill="#f2f2f2" fill-opacity=".5" />
+ <circle cx="52" cy="24" r=".7" fill="#f2f2f2" fill-opacity=".45" />
+ <circle cx="13" cy="46" r=".8" fill="#f2f2f2" fill-opacity=".5" />
+ <path d="M14.95 -16.43V-20.37H32.09V-16.43H25.93V0H21.12V-16.43ZM40.64 0.27Q38.33 0.27 36.55 -0.52Q34.76 -1.31 33.74 -2.71Q32.71 -4.12 32.7 -5.95H37.54Q37.57 -4.92 38.46 -4.29Q39.34 -3.66 40.68 -3.66Q42.01 -3.66 42.85 -4.35Q43.69 -5.03 43.69 -6.14Q43.69 -7.25 42.76 -7.94Q41.83 -8.64 40.27 -8.64H38.29V-12.09H40.27Q41.63 -12.09 42.49 -12.76Q43.35 -13.44 43.35 -14.52Q43.35 -15.56 42.61 -16.21Q41.87 -16.86 40.7 -16.86Q39.45 -16.86 38.6 -16.21Q37.74 -15.57 37.73 -14.51H33.1Q33.11 -16.31 34.1 -17.69Q35.09 -19.07 36.81 -19.86Q38.52 -20.64 40.71 -20.64Q42.87 -20.64 44.52 -19.88Q46.17 -19.11 47.09 -17.79Q48.01 -16.47 48.01 -14.82Q48.01 -13.11 46.9 -11.99Q45.78 -10.87 44.02 -10.61V-10.46Q46.36 -10.17 47.55 -8.91Q48.75 -7.66 48.75 -5.77Q48.75 -4.01 47.72 -2.65Q46.69 -1.29 44.85 -0.51Q43.02 0.27 40.64 0.27Z" fill="#f2f2f2" transform="translate(0 41.5)" />
+</svg>

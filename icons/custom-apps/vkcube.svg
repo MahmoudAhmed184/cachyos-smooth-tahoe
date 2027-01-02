@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+ <defs>
+  <linearGradient id="bg" x1="32" y1="4" x2="32" y2="60" gradientUnits="userSpaceOnUse">
+   <stop offset="0%" stop-color="#333333" />
+   <stop offset="100%" stop-color="#1e1e1e" />
+  </linearGradient>
+  <linearGradient id="rim" x1="32" y1="4" x2="32" y2="60" gradientUnits="userSpaceOnUse">
+   <stop offset="0%" stop-color="#ffffff" stop-opacity=".14" />
+   <stop offset="100%" stop-color="#ffffff" stop-opacity=".06" />
+  </linearGradient>
+  <linearGradient id="ct" x1="32" y1="15" x2="32" y2="33" gradientUnits="userSpaceOnUse">
+   <stop offset="0%" stop-color="#5cb8ff" />
+   <stop offset="100%" stop-color="#0091ff" />
+  </linearGradient>
+  <linearGradient id="cl" x1="17" y1="24" x2="32" y2="49" gradientUnits="userSpaceOnUse">
+   <stop offset="0%" stop-color="#259eff" />
+   <stop offset="100%" stop-color="#006abc" />
+  </linearGradient>
+  <linearGradient id="cr" x1="32" y1="24" x2="47" y2="49" gradientUnits="userSpaceOnUse">
+   <stop offset="0%" stop-color="#ee858d" />
+   <stop offset="100%" stop-color="#9e3d48" />
+  </linearGradient>
+ </defs>
+ <rect x="4" y="5" width="56" height="56" rx="13" fill="#000" fill-opacity=".30" />
+ <rect x="4" y="4" width="56" height="56" rx="13" fill="url(#bg)" />
+ <rect x="4.5" y="4.5" width="55" height="55" rx="12.5" fill="none" stroke="url(#rim)" stroke-width="1" />
+ <polygon points="32,14 48,23.2 32,32.4 16,23.2" fill="url(#ct)" />
+ <polygon points="16,23.2 32,32.4 32,50 16,40.8" fill="url(#cl)" />
+ <polygon points="48,23.2 32,32.4 32,50 48,40.8" fill="url(#cr)" />
+ <path d="M32 14l16 9.2v17.6L32 50 16 40.8V23.2z" fill="none" stroke="#ffffff" stroke-opacity=".18" stroke-width=".9" />
+</svg>

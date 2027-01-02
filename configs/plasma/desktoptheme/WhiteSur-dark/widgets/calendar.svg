@@ -1,0 +1,25 @@
+<svg width="30" height="30" version="1.1" viewBox="0 0 30 30" xmlns="http://www.w3.org/2000/svg">
+ <defs>
+  <style id="current-color-scheme" type="text/css">
+      .ColorScheme-Text { color:#f2f2f2; stop-color:#f2f2f2; }
+      .ColorScheme-Background { color:#2b2b2b; stop-color:#2b2b2b; }
+      .ColorScheme-Highlight { color:#0091ff; stop-color:#0091ff; }
+      .ColorScheme-ViewText { color:#f2f2f2; stop-color:#f2f2f2; }
+      .ColorScheme-ViewBackground { color:#1e1e1e; stop-color:#1e1e1e; }
+      .ColorScheme-ViewHover { color:#0091ff; stop-color:#0091ff; }
+      .ColorScheme-ViewFocus { color:#0091ff; stop-color:#0091ff; }
+      .ColorScheme-ButtonText { color:#f2f2f2; stop-color:#f2f2f2; }
+      .ColorScheme-ButtonBackground { color:#333333; stop-color:#333333; }
+      .ColorScheme-ButtonHover { color:#525252; stop-color:#525252; }
+      .ColorScheme-ButtonFocus { color:#0091ff; stop-color:#0091ff; }
+      .ColorScheme-NegativeText { color:#ee858d; stop-color:#ee858d; }
+      .ColorScheme-NeutralText { color:#e4a84b; stop-color:#e4a84b; }
+      .ColorScheme-PositiveText { color:#59c293; stop-color:#59c293; }
+      .ColorScheme-HeaderBackground { color:#242424; stop-color:#242424; }
+      .ColorScheme-HeaderText { color:#f2f2f2; stop-color:#f2f2f2; }
+      </style>
+ </defs>
+ <g transform="translate(0 -904.36)">
+  <path id="event" class="ColorScheme-Highlight" d="m30 918.36-16 16h16z" fill="#0091ff"/>
+ </g>
+</svg>

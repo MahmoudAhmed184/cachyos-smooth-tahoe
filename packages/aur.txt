@@ -1,0 +1,4 @@
+klassy-bin
+kwin-effect-rounded-corners-git
+kwin-effects-better-blur-dx
+plasma6-applets-panel-colorizer

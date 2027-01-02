@@ -1,0 +1,19 @@
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Email": "vinceliuice@hotmail.com",
+                "Name": "Vince Liuice"
+            }
+        ],
+        "Category": "Plasma 6.0 theme",
+        "Description": "Neutral charcoal Liquid Glass dark theme (based on WhiteSur-dark)",
+        "EnabledByDefault": true,
+        "Id": "WhiteSur-dark",
+        "License": "GPL-3.0",
+        "Name": "WhiteSur-dark",
+        "Version": "6.2.0",
+        "Website": "https://github.com/vinceliuice"
+    },
+    "X-Plasma-API": "6.0"
+}

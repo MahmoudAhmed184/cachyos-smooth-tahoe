@@ -1,0 +1,10 @@
+# Optional tools/apps that pair well with this setup (install manually if desired)
+alacritty
+zed
+spectacle
+ripgrep
+ripgrep-all
+ttf-hack
+# AUR / third-party optional apps:
+# zen-browser-bin
+# helium-browser-bin

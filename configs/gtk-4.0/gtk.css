@@ -1,0 +1,139 @@
+@import 'colors.css';
+
+/* Override kde-gtk-config generated colors.css after import so neutrals stay
+ * locked against #063356 / #205075 regeneration drift on PaletteChanged. */
+@define-color borders_breeze #393939;
+@define-color unfocused_borders_breeze #2e2e2e;
+@define-color tooltip_border_breeze #393939;
+@define-color insensitive_base_color_breeze #1e1e1e;
+@define-color insensitive_bg_color_breeze #1e1e1e;
+@define-color insensitive_fg_color_breeze #666666;
+@define-color insensitive_base_fg_color_breeze #666666;
+@define-color insensitive_selected_bg_color_breeze #2b2b2b;
+@define-color insensitive_selected_fg_color_breeze #9a9a9a;
+@define-color insensitive_unfocused_bg_color_breeze #1e1e1e;
+@define-color insensitive_unfocused_fg_color_breeze #666666;
+@define-color insensitive_unfocused_selected_bg_color_breeze #2b2b2b;
+@define-color insensitive_unfocused_selected_fg_color_breeze #9a9a9a;
+@define-color theme_unfocused_selected_bg_color_breeze #333333;
+@define-color theme_unfocused_selected_bg_color_alt_breeze #333333;
+@define-color theme_unfocused_selected_fg_color_breeze #f2f2f2;
+@define-color theme_button_decoration_focus_insensitive_breeze #525252;
+@define-color theme_button_decoration_focus_backdrop_insensitive_breeze #525252;
+@define-color theme_button_decoration_hover_breeze #525252;
+@define-color theme_button_decoration_hover_backdrop_breeze #525252;
+@define-color theme_button_decoration_hover_insensitive_breeze #525252;
+@define-color theme_button_decoration_hover_backdrop_insensitive_breeze #525252;
+@define-color theme_view_hover_decoration_color_breeze #525252;
+@define-color theme_header_foreground_backdrop_breeze #9a9a9a;
+@define-color theme_titlebar_foreground_backdrop_breeze #9a9a9a;
+@define-color theme_hovering_selected_bg_color_breeze #0064b3;
+@define-color theme_selected_bg_color_breeze #0078d4;
+@define-color theme_selected_fg_color_breeze #ffffff;
+@define-color link_color_breeze #2ea4ff;
+@define-color link_visited_color_breeze #7abeff;
+
+/* Neutral charcoal / Liquid Glass semantic tokens (accent_color >= 4.5:1 on #2b2b2b) */
+@define-color accent_color #33a7ff;
+@define-color accent_fg_color #ffffff;
+@define-color accent_bg_color #0078d4;
+@define-color window_bg_color #1e1e1e;
+@define-color window_fg_color #f2f2f2;
+@define-color headerbar_bg_color #1e1e1e;
+@define-color headerbar_fg_color #f2f2f2;
+@define-color headerbar_backdrop_color #1e1e1e;
+@define-color headerbar_border_color rgba(255, 255, 255, 0.07);
+@define-color headerbar_shade_color rgba(0, 0, 0, 0.24);
+@define-color popover_bg_color #2b2b2b;
+@define-color popover_fg_color #f2f2f2;
+@define-color popover_shade_color rgba(0, 0, 0, 0.28);
+@define-color dialog_bg_color #2b2b2b;
+@define-color dialog_fg_color #f2f2f2;
+@define-color view_bg_color #1e1e1e;
+@define-color view_fg_color #f2f2f2;
+@define-color card_bg_color #2b2b2b;
+@define-color card_fg_color #f2f2f2;
+@define-color card_shade_color rgba(0, 0, 0, 0.20);
+@define-color shade_color rgba(0, 0, 0, 0.24);
+@define-color borders rgba(255, 255, 255, 0.12);
+@define-color warning_color #e4a84b;
+@define-color error_color #ee858d;
+@define-color success_color #59c293;
+@define-color sidebar_bg_color #242424;
+@define-color secondary_sidebar_bg_color #242424;
+@define-color sidebar_fg_color #f2f2f2;
+@define-color sidebar_border_color rgba(255, 255, 255, 0.07);
+@define-color sidebar_backdrop_color #242424;
+@define-color theme_selected_bg_color #0078d4;
+@define-color theme_selected_fg_color #ffffff;
+
+/* Neutral charcoal glass surfaces & borders */
+tooltip, tooltip.background {
+    background-color: #2b2b2b;
+    color: #f2f2f2;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 10px;
+}
+
+popover > contents {
+    background-color: #2b2b2b;
+    color: #f2f2f2;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 14px;
+}
+
+entry:not(:disabled), button.secondary:not(:disabled):not(.suggested-action):not(.destructive-action):not(.flat) {
+    background-color: #333333;
+    color: #f2f2f2;
+    border-color: rgba(255, 255, 255, 0.07);
+    border-radius: 8px;
+}
+
+row:hover:not(:selected), listview row:hover:not(:selected), columnview row:hover:not(:selected), listbox row:hover:not(:selected), modelbutton:hover {
+    background-color: rgba(255, 255, 255, 0.09);
+}
+
+row:selected:hover, listview row:selected:hover, columnview row:selected:hover, listbox row:selected:hover {
+    background-color: @theme_hovering_selected_bg_color_breeze;
+}
+
+button:focus-visible, entry:focus-visible, switch:focus-visible,
+check:focus-visible, radio:focus-visible, tab:focus-visible, row:focus-visible {
+    outline: 2px solid @accent_color;
+    outline-offset: -1px;
+}
+
+/* Neutral scrollbars (zero accent tint on drag) */
+scrollbar > range > trough > slider {
+    background-color: rgba(255, 255, 255, 0.24);
+    border-radius: 99px;
+}
+
+scrollbar > range > trough > slider:hover {
+    background-color: rgba(255, 255, 255, 0.38);
+}
+
+scrollbar > range > trough > slider:active {
+    background-color: rgba(255, 255, 255, 0.50);
+}
+
+/* Match KDE AnimationDurationFactor=0.25 (50 ms OutCubic) across all interactive controls */
+button, button:hover, button:active, button:checked,
+headerbar button, windowcontrols button, menubutton > button, dropdown, spinbutton > button, togglebutton,
+entry, switch, switch > slider, switch:checked > slider,
+check, check:checked, radio, radio:checked,
+scrollbar > range > trough > slider,
+scrollbar.horizontal > range > trough > slider, scrollbar.vertical > range > trough > slider,
+tab, tabbar tab, notebook > header > tabs > tab, notebook > header > tabs > tab:hover,
+notebook > header.top > tabs > tab, notebook > header.top > tabs > tab:hover, notebook > header.top > tabs > tab:checked,
+notebook > header.bottom > tabs > tab, notebook > header.bottom > tabs > tab:hover, notebook > header.bottom > tabs > tab:checked,
+notebook > header.left > tabs > tab, notebook > header.left > tabs > tab:hover, notebook > header.left > tabs > tab:checked,
+notebook > header.right > tabs > tab, notebook > header.right > tabs > tab:hover, notebook > header.right > tabs > tab:checked,
+viewswitcher button.needs-attention, row, row:hover, row:selected, action-row, expander-row,
+listview row, columnview row, listbox row, modelbutton,
+progressbar > trough > progress, levelbar > trough > block, expander > title > arrow,
+popover, popover > contents, tooltip, scale > trough > slider {
+    transition-property: background-color, color, border-color, opacity, box-shadow, outline-color, margin, margin-left, margin-right, transform;
+    transition-duration: 50ms;
+    transition-timing-function: cubic-bezier(0.333, 1, 0.667, 1);
+}

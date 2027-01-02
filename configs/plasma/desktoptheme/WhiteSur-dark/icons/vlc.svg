@@ -1,0 +1,31 @@
+<svg width="22" height="22" version="1.1" viewBox="0 0 22 22" xmlns="http://www.w3.org/2000/svg">
+ <defs>
+  <style id="current-color-scheme" type="text/css">
+.ColorScheme-Text { color:#f2f2f2; stop-color:#f2f2f2; }
+.ColorScheme-Background { color:#1e1e1e; stop-color:#1e1e1e; }
+.ColorScheme-Highlight { color:#0091ff; stop-color:#0091ff; }
+.ColorScheme-ViewText { color:#f2f2f2; stop-color:#f2f2f2; }
+.ColorScheme-ViewBackground { color:#1e1e1e; stop-color:#1e1e1e; }
+.ColorScheme-ViewHover { color:#33a7ff; stop-color:#33a7ff; }
+.ColorScheme-ViewFocus { color:#0091ff; stop-color:#0091ff; }
+.ColorScheme-ButtonText { color:#f2f2f2; stop-color:#f2f2f2; }
+.ColorScheme-ButtonBackground { color:#333333; stop-color:#333333; }
+.ColorScheme-ButtonHover { color:#525252; stop-color:#525252; }
+.ColorScheme-ButtonFocus { color:#0091ff; stop-color:#0091ff; }
+.ColorScheme-PositiveText { color:#59c293; stop-color:#59c293; }
+.ColorScheme-NeutralText { color:#e4a84b; stop-color:#e4a84b; }
+.ColorScheme-NegativeText { color:#ee858d; stop-color:#ee858d; }
+</style>
+ </defs>
+ <g transform="translate(0 -1030.4)">
+  <g id="vlc" class="ColorScheme-Text" fill="currentColor">
+   <path transform="translate(0 1030.4)" d="m9.8809 3a1.0001 1.0001 0 0 0-0.96484 0.73438l-3.6602 13.266h1.0391l3.5859-13h2.2383l3.5859 13h1.0391l-3.6602-13.266a1.0001 1.0001 0 0 0-0.96484-0.73438h-2.2383z"/>
+   <g class="ColorScheme-Text" fill="currentColor">
+    <rect x="3" y="1047.4" width="16" height="2" rx="1" ry="1"/>
+    <path d="m9 1036.4h4l1 3h-6z"/>
+    <path d="m7.5 1042.4h7l1 3h-9z"/>
+   </g>
+   <rect y="1030.4" width="22" height="22" fill="none"/>
+  </g>
+ </g>
+</svg>

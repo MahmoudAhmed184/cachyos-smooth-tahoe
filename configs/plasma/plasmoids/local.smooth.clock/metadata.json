@@ -1,0 +1,22 @@
+{
+  "KPackageStructure": "Plasma/Applet",
+  "KPlugin": {
+    "Authors": [
+      {
+        "Name": "Local Smooth"
+      }
+    ],
+    "Category": "Date and Time",
+    "Description": "macOS Tahoe-inspired clock pill with typographic hierarchy and glass calendar",
+    "Icon": "preferences-system-time",
+    "Id": "local.smooth.clock",
+    "License": "GPL-2.0-or-later",
+    "Name": "Smooth Clock",
+    "Version": "1.0"
+  },
+  "X-Plasma-API-Minimum-Version": "6.0",
+  "X-Plasma-Provides": [
+    "org.kde.plasma.time",
+    "org.kde.plasma.date"
+  ]
+}
